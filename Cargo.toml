@@ -174,7 +174,7 @@ rand = "0.10.0"
 rand_core = "0.10"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1.11.1"
-regorus = "0.12.0"
+regorus = "0.15.0"
 
 reqwest = { version = "0.13", features = [
     "json",
