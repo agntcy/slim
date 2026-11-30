@@ -25,7 +25,7 @@ arc-swap = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 cfg-if = { workspace = true }
-ed25519-dalek = { version = "2.1", default-features = false, features = [
+ed25519-dalek = { version = "3.0", default-features = false, features = [
     "rand_core",
 ] }
 http = { workspace = true }
