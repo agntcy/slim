@@ -52,11 +52,11 @@ Create a `buf.gen.yaml` to generate SLIMRPC stubs alongside the standard protobu
     ```toml
     # Cargo.toml
     [dependencies]
-    agntcy-slim-rpc = "3.4.6"
-    agntcy-slim-service = "0.13.15"
-    agntcy-slim-auth = "0.17.10"
-    agntcy-slim-config = "0.17.10"
-    agntcy-slim-datapath = "0.19.15"
+    agntcy-slim-rpc = "3.5.2"
+    agntcy-slim-service = "0.15.1"
+    agntcy-slim-auth = "0.19.1"
+    agntcy-slim-config = "0.18.1"
+    agntcy-slim-datapath = "0.20.1"
     anyhow = "1"
     futures = "0.3"
     prost = "0.14"
@@ -656,7 +656,7 @@ Create a SLIMRPC server, register your implementation, and start serving. The se
         &local_name,
         AuthProvider::shared_secret(secret.clone()),
         AuthVerifier::shared_secret(secret),
-    )?;
+    ).await?;
 
     // The server subscribes to local_name itself when it starts serving
     let server = Server::new_with_connection_and_runtime(

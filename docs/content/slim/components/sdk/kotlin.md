@@ -22,7 +22,7 @@ The Maven artifact bundles native libraries for Linux, macOS, and Windows on x64
 
     ```kotlin
     dependencies {
-        implementation("io.agntcy.slim:slim-bindings-kotlin:3.3.9")
+        implementation("io.agntcy.slim:slim-bindings-kotlin:3.5.0")
         // the async APIs are suspend functions; runBlocking/launch come from here
         implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     }
@@ -32,7 +32,7 @@ The Maven artifact bundles native libraries for Linux, macOS, and Windows on x64
 
     ```groovy
     dependencies {
-        implementation 'io.agntcy.slim:slim-bindings-kotlin:3.3.9'
+        implementation 'io.agntcy.slim:slim-bindings-kotlin:3.5.0'
         implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1'
     }
     ```
@@ -43,7 +43,7 @@ The Maven artifact bundles native libraries for Linux, macOS, and Windows on x64
     <dependency>
       <groupId>io.agntcy.slim</groupId>
       <artifactId>slim-bindings-kotlin</artifactId>
-      <version>3.3.9</version>
+      <version>3.5.0</version>
     </dependency>
     <dependency>
       <groupId>org.jetbrains.kotlinx</groupId>

@@ -28,8 +28,8 @@ The Channel Manager is available as a pre-built container image, or can be built
 ### Docker
 
 ```bash
-docker pull ghcr.io/agntcy/slim/channel-manager:3.4.6
-docker run --rm -v ./config.yaml:/config.yaml ghcr.io/agntcy/slim/channel-manager:3.4.6 --config-file /config.yaml
+docker pull ghcr.io/agntcy/slim/channel-manager:3.5.2
+docker run --rm -v ./config.yaml:/config.yaml ghcr.io/agntcy/slim/channel-manager:3.5.2 --config-file /config.yaml
 ```
 
 The image is distroless and runs as a non-root user, with `/channel-manager` as its entrypoint. For containers and Kubernetes beyond this one command — bind addresses, secrets, volumes and the Helm chart — see the [Deployment Guide](./deploy.md). The steps below run the binary directly.
@@ -175,6 +175,7 @@ An application that holds an owner's key builds the same proof itself and puts i
 
     ```rust
     use agntcy_slim_channel_manager::grant::{ChannelCreation, SigningKey};
+    use agntcy_slim_channel_manager::proto::CreateChannelRequest;
 
     let key = SigningKey::from_pkcs8_pem(&std::fs::read_to_string("owner.pem")?)?;
 
@@ -602,6 +603,7 @@ An endpoint is a SLIM application that connects outbound — no inbound ports �
     };
     use prost::Message;
     use slim_rpc::{Context, RpcError, Server};
+    use std::sync::Arc;
 
     let server = Server::new_with_connection_and_runtime(
         app.clone(),
@@ -611,6 +613,8 @@ An endpoint is a SLIM application that connects outbound — no inbound ports �
         None,
     );
 
+    // SigningKey isn't Clone: share it with the handler through an Arc
+    let key = Arc::new(key);
     server.register_unary_unary(
         APPROVAL_SERVICE,
         APPROVAL_METHOD,

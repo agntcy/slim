@@ -26,7 +26,7 @@ The NuGet package ships native libraries for Linux (glibc and musl), macOS, and 
 
     ```xml
     <ItemGroup>
-      <PackageReference Include="Agntcy.Slim" Version="3.3.9" />
+      <PackageReference Include="Agntcy.Slim" Version="3.5.0" />
     </ItemGroup>
     ```
 

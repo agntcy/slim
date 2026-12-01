@@ -40,7 +40,7 @@ The Maven artifact bundles native libraries for Linux, macOS, and Windows on x64
     <dependency>
       <groupId>io.agntcy.slim</groupId>
       <artifactId>slim-bindings-java</artifactId>
-      <version>3.3.9</version>
+      <version>3.5.0</version>
     </dependency>
     ```
 
@@ -64,7 +64,7 @@ The Maven artifact bundles native libraries for Linux, macOS, and Windows on x64
 
     ```kotlin
     dependencies {
-        implementation("io.agntcy.slim:slim-bindings-java:3.3.9")
+        implementation("io.agntcy.slim:slim-bindings-java:3.5.0")
     }
 
     java {
