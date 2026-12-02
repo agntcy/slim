@@ -73,6 +73,18 @@ const session = await app.createSessionAndWaitAsync(sessionConfig, remoteName);
 
 Annotate the object as `SessionConfig` rather than leaving it inferred — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, `maxRetries` and `interval` fall back to the SLIM defaults, and omitting `mlsSettings` disables MLS.
 
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `createAppWithSecret(name, secret)` |
+| `did:key` | `createAppWithDidKeyAsync(name, privateKeyPem, trustedKeys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `createAppWithCustomIdentityAsync(name, provider, verifier, direction)` |
+
+The did:key and custom calls return a `Promise`; the variants without `Async` block the event loop until the app is created. `App` has matching constructors (`App.newWithDidKeyAsync`, `App.newWithCustomIdentityAsync`). `didKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`, and `generateSignatureKeys()` creates a key pair for a custom `IdentityProvider`.
+
 ## Transport Authentication
 
 Separate from the app identity passed to `createAppWithSecret`, the gRPC connection to a SLIM node can carry its own credentials via `config.auth`.

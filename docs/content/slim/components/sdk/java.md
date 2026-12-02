@@ -123,6 +123,18 @@ Session session = app.createSessionAndWait(sessionConfig, remoteName);
 
 The constructor is positional and takes all five fields. `MlsSettings` takes the header-integrity validation percentage and an optional replay-protection cache size; passing `null` in its place disables MLS.
 
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `createAppWithSecret(name, secret)` |
+| `did:key` | `createAppWithDidKey(name, privateKeyPem, trustedKeys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `createAppWithCustomIdentity(name, provider, verifier, direction)` |
+
+The did:key and custom calls also have `Async` variants that return a `CompletableFuture`, and `App` has matching static constructors (`App.newWithDidKey`, `App.newWithCustomIdentity`). `SlimBindings.didKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`, and `SlimBindings.generateSignatureKeys()` creates a key pair for a custom `IdentityProvider`.
+
 ## Transport Authentication
 
 Separate from the app identity passed to `createAppWithSecret`, the gRPC connection to a SLIM node can carry its own credentials via `ClientConfig.setAuth`.

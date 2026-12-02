@@ -78,6 +78,18 @@ session = await app.create_session_and_wait_async(session_config, remote_name)
 
 `SessionConfig` and `MlsSettings` take keyword arguments only and define no defaults, so every field must be passed. `max_retries=None` and `interval=None` give fire-and-forget delivery (no acknowledgements, no retransmission), and `mls_settings=None` disables MLS.
 
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `create_app_with_secret(name, secret)` |
+| `did:key` | `create_app_with_did_key_async(name, private_key_pem, trusted_keys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `create_app_with_custom_identity_async(name, provider, verifier, direction)` |
+
+The did:key and custom calls also have blocking variants without `_async`, and `App` has matching constructors (`App.new_with_did_key_async`, `App.new_with_custom_identity_async`). For a custom identity, use the async calls after `uniffi_set_event_loop`: SLIM awaits the provider's and verifier's async methods on that loop. `did_key_of_private_key(private_key_pem)` returns an app's `did:key`, and `generate_signature_keys()` creates a key pair for a custom `IdentityProvider`.
+
 ## Transport Authentication
 
 Separate from the app identity passed to `create_app_with_secret`, the gRPC connection to a SLIM node can carry its own credentials.

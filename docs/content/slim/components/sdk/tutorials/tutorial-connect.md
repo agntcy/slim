@@ -13,6 +13,23 @@ The SLIM service is the global runtime that manages connections and application 
 
 === "Rust"
 
+    The Rust snippets in these tutorials use the SLIM crates directly. Add them to your `Cargo.toml`; `agntcy-slim-persistence` is needed only for [Session Persistence](./tutorial-persistence.md):
+
+    ```toml
+    # Cargo.toml
+    [dependencies]
+    agntcy-slim-service = "0.15.1"
+    agntcy-slim-auth = "0.19.1"
+    agntcy-slim-config = "0.18.1"
+    agntcy-slim-datapath = "0.20.1"
+    agntcy-slim-session = "0.8.2"
+    agntcy-slim-persistence = "0.2.4"
+    anyhow = "1"
+    tokio = { version = "1", features = ["full"] }
+    ```
+
+    The crates are imported as `slim_service`, `slim_auth` and so on.
+
     ```rust
     use slim_config::component::ComponentBuilder;
     use slim_service::Service;

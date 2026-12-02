@@ -94,6 +94,18 @@ val session = app.createSessionAndWaitAsync(sessionConfig, remoteName)
 
 `SessionConfig` declares no default arguments, so every field must be passed. `maxRetries` is a `UInt`, `interval` a `java.time.Duration`, and `mlsSettings = null` disables MLS.
 
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `createAppWithSecret(name, secret)` |
+| `did:key` | `createAppWithDidKey(name, privateKeyPem, trustedKeys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `createAppWithCustomIdentity(name, provider, verifier, direction)` |
+
+The did:key and custom calls also have `suspend` variants ending in `Async`, and `App` has matching constructors (`App.newWithDidKey`, `App.newWithCustomIdentity`). The top-level `didKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`, and `generateSignatureKeys()` creates a key pair for a custom `IdentityProvider`.
+
 ## Transport Authentication
 
 Separate from the app identity passed to `createAppWithSecret`, the gRPC connection to a SLIM node can carry its own credentials via `ClientConfig.auth`.

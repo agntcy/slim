@@ -76,6 +76,18 @@ if err != nil {
 
 `MaxRetries` and `Interval` are `*uint32` and `*time.Duration`; leaving them nil uses the SLIM defaults. A nil `MlsSettings` disables MLS.
 
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `CreateAppWithSecret(name, secret)` |
+| `did:key` | `CreateAppWithDidKey(name, privateKeyPem, trustedKeys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `CreateAppWithCustomIdentity(name, provider, verifier, direction)` |
+
+Each also has an `Async` variant, which blocks the same way in Go, and the package has matching constructors (`AppNewWithDidKey`, `AppNewWithCustomIdentity`). `DidKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`, and `GenerateSignatureKeys()` creates a key pair for a custom `IdentityProvider`.
+
 ## Transport Authentication
 
 Separate from the app identity passed to `CreateAppWithSecret`, the gRPC connection to a SLIM node can carry its own credentials via `ClientConfig.Auth`.

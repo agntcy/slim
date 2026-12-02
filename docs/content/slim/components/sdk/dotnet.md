@@ -78,6 +78,18 @@ using var session = await app.CreateSessionAsync(remoteName, sessionConfig);
 
 Every property has a default (`MaxRetries` 5, `RetryInterval` one second, `HeaderIntegrityValidationPercent` 100), so set only what you change. A null `MlsSettings` disables MLS. Note that the destination comes before the config on `CreateSessionAsync`.
 
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `CreateApp(name, secret)` |
+| `did:key` | `CreateAppWithDidKeyAsync(name, privateKeyPem, trustedKeys)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `App.NewWithCustomIdentityAsync(name, provider, verifier, Direction.Bidirectional)` from the generated `uniffi.slim_bindings` namespace; `SlimService` does not wrap it yet |
+
+`CreateAppWithDidKey` is the blocking variant. A custom identity takes the generated `Name`, not `SlimName`, and returns the generated `App`. `Slim.DidKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`, and `SlimBindingsMethods.GenerateSignatureKeys()` (in `uniffi.slim_bindings`) creates a key pair for a custom `IdentityProvider`.
+
 ## Transport Authentication
 
 Separate from the app identity passed to `CreateApp`, the gRPC connection to a SLIM node can carry its own credentials.

@@ -126,6 +126,18 @@ const session = await app.createSessionAndWaitAsync(sessionConfig, remoteName);
 
 Annotate the object as `SessionConfig` rather than typing it `any` — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, `maxRetries` and `interval` fall back to the SLIM defaults, and omitting `mlsSettings` disables MLS.
 
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `createAppWithSecret(name, secret)` |
+| `did:key` | `createAppWithDidKeyAsync(name, privateKeyPem, trustedKeys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `createAppWithCustomIdentityAsync(name, provider, verifier, direction)` |
+
+These are the native (iOS) calls; they match the [Node.js SDK](./node.md#app-identity). `didKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`. A mobile app has no key files, so load the private key and the trust anchor from its secure storage.
+
 ## Transport Authentication
 
 On the **native (iOS)** target, transport authentication via OIDC and other gRPC auth modes matches the Node.js SDK. See the [Node.js transport authentication section](./node.md#transport-authentication) for code snippets and the JSON config form.
