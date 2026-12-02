@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2](https://github.com/agntcy/slim/compare/slim-session-v0.8.1...slim-session-v0.8.2) - 2026-11-26
+
+### Other
+
+- updated the following local packages: agntcy-slim-version, agntcy-slim-datapath, agntcy-slim-persistence, agntcy-slim-mls, agntcy-slim-auth
+
+## [0.8.1](https://github.com/agntcy/slim/compare/slim-session-v0.8.0...slim-session-v0.8.1) - 2026-11-25
+
+### Fixed
+
+- *(release)* bump crate versions past the yanked releases ([#2412](https://github.com/agntcy/slim/pull/2412))
+- revert "chore: release" ([#2410](https://github.com/agntcy/slim/pull/2410))
+
+### Other
+
+- *(auth)* make Verifier::verify and get_claims synchronous ([#2438](https://github.com/agntcy/slim/pull/2438))
+- remove opt-in self-certified did:key admission ([#2358](https://github.com/agntcy/slim/pull/2358)) ([#2434](https://github.com/agntcy/slim/pull/2434))
+- *(deps)* lock file maintenance ([#2242](https://github.com/agntcy/slim/pull/2242))
+- *(deps)* update rust crate arbitrary to v1.5.0 ([#2331](https://github.com/agntcy/slim/pull/2331))
+
 ## [0.7.27](https://github.com/agntcy/slim/compare/slim-session-v0.7.26...slim-session-v0.7.27) - 2026-10-20
 
 ### Other
