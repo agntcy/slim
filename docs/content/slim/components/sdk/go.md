@@ -74,7 +74,7 @@ if err != nil {
 }
 ```
 
-`MaxRetries` and `Interval` are `*uint32` and `*time.Duration`; leaving them nil uses the SLIM defaults. A nil `MlsSettings` disables MLS.
+`MaxRetries` and `Interval` are `*uint32` and `*time.Duration`; leaving either one nil gives fire-and-forget delivery (no acknowledgements, no retransmission). A nil `MlsSettings` disables MLS.
 
 ## App Identity
 

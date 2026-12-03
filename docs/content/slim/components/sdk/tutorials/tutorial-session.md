@@ -167,9 +167,9 @@ A point-to-point session connects your application to a single remote instance. 
 === "Node.js"
 
     ```typescript
-    import slimBindings from '@agntcy/slim-bindings';
+    import slimBindings, { type AppLike, type NameLike } from '@agntcy/slim-bindings';
 
-    async function runClient(app: slimBindings.AppLike, remoteName: slimBindings.NameLike) {
+    async function runClient(app: AppLike, remoteName: NameLike) {
         const sessionConfig = {
             sessionType: slimBindings.SessionType.PointToPoint,
             maxRetries: 5,
@@ -655,9 +655,12 @@ In a group session, `publish_to_and_wait_async` / `PublishToAndWaitAsync` sends 
     ```rust
     // Inside a receive loop (see Receiving a Session), where msg is a received message
     // Reply to the sender of a received message, on the connection it arrived on
-    session
+    if let Err(e) = session
         .publish_to(&msg.get_source(), msg.get_incoming_conn(), b"private reply".to_vec(), None, None)
-        .await?;
+        .await
+    {
+        eprintln!("Reply failed: {e}");
+    }
     ```
 
 === "Python"

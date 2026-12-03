@@ -62,7 +62,9 @@ Start with [Connecting to SLIM](./tutorials/tutorial-connect.md).
 ### Session Configuration
 
 ```typescript
-const sessionConfig: slimBindings.SessionConfig = {
+import slimBindings, { type SessionConfig } from '@agntcy/slim-bindings';
+
+const sessionConfig: SessionConfig = {
   sessionType: slimBindings.SessionType.PointToPoint,
   metadata: new Map(),
   mlsSettings: { headerIntegrityValidationPercent: 100 },
@@ -71,7 +73,7 @@ const sessionConfig: slimBindings.SessionConfig = {
 const session = await app.createSessionAndWaitAsync(sessionConfig, remoteName);
 ```
 
-Annotate the object as `SessionConfig` rather than leaving it inferred — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, `maxRetries` and `interval` fall back to the SLIM defaults, and omitting `mlsSettings` disables MLS.
+Annotate the object as `SessionConfig` rather than leaving it inferred — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, omitting `maxRetries` or `interval` gives fire-and-forget delivery (no acknowledgements, no retransmission), and omitting `mlsSettings` disables MLS. The type comes from a named import: the default export is a value, so `slimBindings.SessionConfig` is not a type.
 
 ## App Identity
 

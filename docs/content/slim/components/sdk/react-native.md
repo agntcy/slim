@@ -124,7 +124,7 @@ const sessionConfig: slimBindings.SessionConfig = {
 const session = await app.createSessionAndWaitAsync(sessionConfig, remoteName);
 ```
 
-Annotate the object as `SessionConfig` rather than typing it `any` — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, `maxRetries` and `interval` fall back to the SLIM defaults, and omitting `mlsSettings` disables MLS.
+Annotate the object as `SessionConfig` rather than typing it `any` — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, omitting `maxRetries` or `interval` gives fire-and-forget delivery (no acknowledgements, no retransmission), and omitting `mlsSettings` disables MLS.
 
 ## App Identity
 

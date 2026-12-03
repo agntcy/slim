@@ -11,8 +11,8 @@ communication framework that provides the secure, scalable transport layer for
 AI agent protocols like [A2A (Agent-to-Agent)](https://a2a-protocol.org/) and
 [MCP (Model Context Protocol)](https://modelcontextprotocol.io).
 
-- 📖 **[Read the full documentation](https://docs.agntcy.org/slim/overview/)**
-- 🎓 **[Get Started](https://docs.agntcy.org/slim/slim-howto)**
+- 📖 **[Read the full documentation](https://slim.agntcy.org/latest/slim/slim-overview/)**
+- 🎓 **[Get Started](https://slim.agntcy.org/latest/slim/slim-howto/)**
 - 💻 **[Code Examples](https://github.com/agntcy/slim-bindings)** -
   [Python](https://github.com/agntcy/slim-bindings/tree/main/python/examples) |
   [Go](https://github.com/agntcy/slim-bindings/tree/main/go/examples) |
@@ -41,7 +41,7 @@ with three main components:
 This separation enables efficient deployment: SLIM routing nodes run only the
 lightweight data plane, while applications use language bindings with the full
 stack (data plane client + [session layer](https://slim.agntcy.org/latest/slim/architecture/sessions/) +
-[SLIMRPC](https://docs.agntcy.org/slim/slim-rpc/)) for secure, feature-rich
+[SLIMRPC](https://slim.agntcy.org/latest/slim/components/sdk/slimrpc/)) for secure, feature-rich
 communication.
 
 ## Prerequisites
@@ -91,7 +91,7 @@ SLIM consists of multiple components with different installation methods:
 - **slimctl CLI**: Download from [releases](https://github.com/agntcy/slim/releases?q=slimctl-v&expanded=true)
 - **Language Bindings**: Python (pip), Go, C#, JavaScript/TypeScript, Kotlin
 
-📦 **[Complete installation instructions](https://docs.agntcy.org/slim/slim-howto/)**
+📦 **[Complete installation instructions](https://slim.agntcy.org/latest/slim/slim-howto/)**
 
 ### Build
 
@@ -329,7 +329,7 @@ task lint
 
 ## Community & Resources
 
-- 📚 [Documentation](https://docs.agntcy.org/slim/overview)
+- 📚 [Documentation](https://slim.agntcy.org/latest/slim/slim-overview/)
 - 📖 [IETF Specification](https://datatracker.ietf.org/doc/draft-slim-protocol/)
 - 💬 [Discord Community](https://discord.gg/hdTDzBQe7D)
 - 🎥 [YouTube Channel](https://www.youtube.com/@agntcy-lf)
