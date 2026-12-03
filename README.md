@@ -8,18 +8,18 @@
 
 **SLIM (Secure Low-Latency Interactive Messaging)** is a next-generation
 communication framework that provides the secure, scalable transport layer for
-AI agent protocols like [A2A (Agent-to-Agent)](https://a2a.ai) and
+AI agent protocols like [A2A (Agent-to-Agent)](https://a2a-protocol.org/) and
 [MCP (Model Context Protocol)](https://modelcontextprotocol.io).
 
-- 📖 **[Read the full documentation](https://docs.agntcy.org/slim/overview/)**
-- 🎓 **[Get Started](https://docs.agntcy.org/slim/slim-howto)**
+- 📖 **[Read the full documentation](https://slim.agntcy.org/latest/slim/slim-overview/)**
+- 🎓 **[Get Started](https://slim.agntcy.org/latest/slim/slim-howto/)**
 - 💻 **[Code Examples](https://github.com/agntcy/slim-bindings)** -
   [Python](https://github.com/agntcy/slim-bindings/tree/main/python/examples) |
   [Go](https://github.com/agntcy/slim-bindings/tree/main/go/examples) |
   [Dotnet](https://github.com/agntcy/slim-bindings/tree/main/dotnet) |
   [Java](https://github.com/agntcy/slim-bindings/tree/main/java/examples) |
   [Kotlin](https://github.com/agntcy/slim-bindings/tree/main/kotlin/examples)
-- 🔌 **[Integrations](https://docs.agntcy.org/slim/slim-rpc/)** -
+- 🔌 **[Integrations](https://slim.agntcy.org/latest/slim/integrations/)** -
   [A2A](https://github.com/agntcy/slim-a2a-python) |
   [MCP](https://github.com/agntcy/slim-mcp-python) |
   [OpenTelemetry](https://github.com/agntcy/slim-otel)
@@ -28,7 +28,7 @@ AI agent protocols like [A2A (Agent-to-Agent)](https://a2a.ai) and
 ## Architecture
 
 SLIM uses a
-[distributed architecture](https://docs.agntcy.org/slim/overview/#slim-components)
+[distributed architecture](https://slim.agntcy.org/latest/slim/slim-overview/#components)
 with three main components:
 
 - **Data Plane**: Pure message routing layer that forwards packets based on
@@ -40,8 +40,8 @@ with three main components:
 
 This separation enables efficient deployment: SLIM routing nodes run only the
 lightweight data plane, while applications use language bindings with the full
-stack (data plane client + [session layer](https://docs.agntcy.org/slim/slim-data-plane/) +
-[SLIMRPC](https://docs.agntcy.org/slim/slim-rpc/)) for secure, feature-rich
+stack (data plane client + [session layer](https://slim.agntcy.org/latest/slim/architecture/sessions/) +
+[SLIMRPC](https://slim.agntcy.org/latest/slim/components/sdk/slimrpc/)) for secure, feature-rich
 communication.
 
 ## Prerequisites
@@ -88,10 +88,10 @@ SLIM consists of multiple components with different installation methods:
 
 - **SLIM Node** (data plane): Docker, Cargo, or Helm
 - **Control Plane**: Docker or Helm
-- **slimctl CLI**: Download from [releases](https://github.com/agntcy/slim/releases?q=slimctl-v1.&expanded=true)
+- **slimctl CLI**: Download from [releases](https://github.com/agntcy/slim/releases?q=slimctl-v&expanded=true)
 - **Language Bindings**: Python (pip), Go, C#, JavaScript/TypeScript, Kotlin
 
-📦 **[Complete installation instructions](https://docs.agntcy.org/slim/slim-howto/)**
+📦 **[Complete installation instructions](https://slim.agntcy.org/latest/slim/slim-howto/)**
 
 ### Build
 
@@ -329,7 +329,7 @@ task lint
 
 ## Community & Resources
 
-- 📚 [Documentation](https://docs.agntcy.org/slim/overview)
+- 📚 [Documentation](https://slim.agntcy.org/latest/slim/slim-overview/)
 - 📖 [IETF Specification](https://datatracker.ietf.org/doc/draft-slim-protocol/)
 - 💬 [Discord Community](https://discord.gg/hdTDzBQe7D)
 - 🎥 [YouTube Channel](https://www.youtube.com/@agntcy-lf)

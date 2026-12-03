@@ -13,6 +13,23 @@ The SLIM service is the global runtime that manages connections and application 
 
 === "Rust"
 
+    The Rust snippets in these tutorials use the SLIM crates directly. Add them to your `Cargo.toml`; `agntcy-slim-persistence` is needed only for [Session Persistence](./tutorial-persistence.md):
+
+    ```toml
+    # Cargo.toml
+    [dependencies]
+    agntcy-slim-service = "0.15.1"
+    agntcy-slim-auth = "0.19.1"
+    agntcy-slim-config = "0.18.1"
+    agntcy-slim-datapath = "0.20.1"
+    agntcy-slim-session = "0.8.2"
+    agntcy-slim-persistence = "0.2.4"
+    anyhow = "1"
+    tokio = { version = "1", features = ["full"] }
+    ```
+
+    The crates are imported as `slim_service`, `slim_auth` and so on.
+
     ```rust
     use slim_config::component::ComponentBuilder;
     use slim_service::Service;
@@ -31,7 +48,7 @@ The SLIM service is the global runtime that manages connections and application 
     import slim_bindings
 
     async def main():
-        # Required for UniFFI async bindings
+        # Register the event loop for async callbacks from Rust (required for SLIMRPC servers)
         slim_bindings.uniffi_set_event_loop(asyncio.get_running_loop())
 
         # Initialise the global SLIM service with defaults
@@ -236,9 +253,9 @@ With the service initialised, connect to a SLIM node. The connection returns a `
 === "React Native"
 
     ```tsx
-    // Create client config and connect — connect is synchronous in React Native
+    // Create client config and connect
     const config = slimBindings.newInsecureClientConfig("http://192.168.1.x:46357");
-    const connId = service.connect(config);
+    const connId = await service.connectAsync(config);
 
     console.log(`Connected, connId=${connId}`);
     ```
@@ -398,7 +415,7 @@ With the service initialised, connect to a SLIM node. The connection returns a `
     const service = slimBindings.getGlobalService();
 
     const config = slimBindings.newInsecureClientConfig("http://192.168.1.x:46357");
-    const connId = service.connect(config);
+    const connId = await service.connectAsync(config);
 
     console.log(`Connected, connId=${connId}`);
     // service and connId are passed to createApp in the next tutorial
