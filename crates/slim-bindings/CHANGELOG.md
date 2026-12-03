@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.3](https://github.com/agntcy/slim/compare/slim-bindings-v3.5.2...slim-bindings-v3.5.3) - 2026-12-03
+
+### Other
+
+- auditing logs ([#2415](https://github.com/agntcy/slim/pull/2415))
+
 ## [3.5.2](https://github.com/agntcy/slim/compare/slim-bindings-v3.5.1...slim-bindings-v3.5.2) - 2026-11-26
 
 ### Fixed
