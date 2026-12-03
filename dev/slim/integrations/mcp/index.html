@@ -5258,7 +5258,7 @@
 <p>An MCP server registers under a SLIM name and calls <code>run_mcp_server</code> to listen for incoming sessions. An MCP client creates a SLIM app, resolves the server by name, and opens a session using <code>create_client_streams</code> — returning standard MCP-compatible read/write streams that the <code>mcp</code> library uses directly.</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># Server</span>
 <span class="n">name</span> <span class="o">=</span> <span class="n">slim_bindings</span><span class="o">.</span><span class="n">Name</span><span class="p">(</span><span class="s2">&quot;org&quot;</span><span class="p">,</span> <span class="s2">&quot;namespace&quot;</span><span class="p">,</span> <span class="s2">&quot;my-mcp-server&quot;</span><span class="p">)</span>
-<span class="n">slim_app</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="k">await</span> <span class="n">create_local_app</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">shared_secret</span><span class="o">=</span><span class="s2">&quot;secret&quot;</span><span class="p">)</span>
+<span class="n">slim_app</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="k">await</span> <span class="n">create_local_app</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">shared_secret</span><span class="o">=</span><span class="s2">&quot;change-me-before-going-to-production&quot;</span><span class="p">)</span>  <span class="c1"># at least 32 characters</span>
 <span class="k">await</span> <span class="n">run_mcp_server</span><span class="p">(</span><span class="n">slim_app</span><span class="p">,</span> <span class="n">mcp_app</span><span class="p">)</span>
 
 <span class="c1"># Client</span>
@@ -5291,6 +5291,10 @@
 </tr>
 </tbody>
 </table>
+<div class="admonition note">
+<p class="admonition-title">slim-mcp and slim-bindings versions</p>
+<p>The current <code>slim-mcp</code> release (0.2.3) depends on <code>slim-bindings</code> 1.x, so it can't yet be installed alongside <code>slim-bindings</code> 3.x, the version the <a href="../../components/sdk/">SDK guides</a> use. Follow <a href="https://github.com/agntcy/slim-mcp-python">agntcy/slim-mcp-python</a> for an update.</p>
+</div>
 <p>To connect an existing MCP server without changing it, run <a href="https://github.com/agntcy/slim-mcp-rust/tree/main/mcp-proxy"><code>mcp-proxy</code></a> in front of it. The proxy forwards SLIM sessions to the server's Streamable HTTP endpoint.</p>
 <h2 id="related">Related</h2>
 <ul>

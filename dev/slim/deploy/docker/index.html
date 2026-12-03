@@ -5327,7 +5327,7 @@
 <div class="highlight"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>-it<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-v<span class="w"> </span>./config.yaml:/config.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-p<span class="w"> </span><span class="m">46357</span>:46357<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>ghcr.io/agntcy/slim:3.4.6<span class="w"> </span>/slim<span class="w"> </span>--config<span class="w"> </span>/config.yaml
+<span class="w">    </span>ghcr.io/agntcy/slim:3.5.2<span class="w"> </span>/slim<span class="w"> </span>--config<span class="w"> </span>/config.yaml
 </code></pre></div>
 <p>SDK applications on the host connect to <code>http://127.0.0.1:46357</code>.</p>
 <h2 id="docker-compose-data-plane-with-client-apps">Docker Compose: Data Plane with Client Apps</h2>
@@ -5419,7 +5419,7 @@
 <span class="w">    </span>-v<span class="w"> </span>./controller-config.yaml:/config.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-v<span class="w"> </span>./db:/db<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-p<span class="w"> </span><span class="m">50051</span>:50051<span class="w"> </span>-p<span class="w"> </span><span class="m">50052</span>:50052<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>ghcr.io/agntcy/slim/control-plane:3.4.6<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>ghcr.io/agntcy/slim/control-plane:3.5.2<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--config<span class="w"> </span>/config.yaml
 </code></pre></div>
 <p>See the <a href="../../components/controller/config/">Controller Configuration Reference</a> for the controller config format.</p>

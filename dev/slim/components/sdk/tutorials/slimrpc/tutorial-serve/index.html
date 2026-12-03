@@ -5335,6 +5335,8 @@
 
 <span class="kn">package</span><span class="w"> </span><span class="nn">example_service</span><span class="p">;</span>
 
+<span class="k">option</span><span class="w"> </span><span class="na">go_package</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;example/types&quot;</span><span class="p">;</span>
+
 <span class="kd">service</span><span class="w"> </span><span class="n">Test</span><span class="w"> </span><span class="p">{</span>
 <span class="w">  </span><span class="k">rpc</span><span class="w"> </span><span class="n">ExampleUnaryUnary</span><span class="p">(</span><span class="n">ExampleRequest</span><span class="p">)</span><span class="w">          </span><span class="k">returns</span><span class="w"> </span><span class="p">(</span><span class="n">ExampleResponse</span><span class="p">);</span>
 <span class="w">  </span><span class="k">rpc</span><span class="w"> </span><span class="n">ExampleUnaryStream</span><span class="p">(</span><span class="n">ExampleRequest</span><span class="p">)</span><span class="w">         </span><span class="k">returns</span><span class="w"> </span><span class="p">(</span><span class="n">stream</span><span class="w"> </span><span class="n">ExampleResponse</span><span class="p">);</span>
@@ -5362,11 +5364,11 @@
 <p>You still generate the protobuf message types from your <code>.proto</code> file. Add <code>prost</code> and the SLIM crates to your <code>Cargo.toml</code>, and a <code>build.rs</code> (<code>prost-build</code> needs <code>protoc</code> on your <code>PATH</code>):</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># Cargo.toml</span>
 <span class="k">[dependencies]</span>
-<span class="n">agntcy-slim-rpc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;3.4.6&quot;</span>
-<span class="n">agntcy-slim-service</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.13.15&quot;</span>
-<span class="n">agntcy-slim-auth</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.17.10&quot;</span>
-<span class="n">agntcy-slim-config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.17.10&quot;</span>
-<span class="n">agntcy-slim-datapath</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.19.15&quot;</span>
+<span class="n">agntcy-slim-rpc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;3.5.2&quot;</span>
+<span class="n">agntcy-slim-service</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.15.1&quot;</span>
+<span class="n">agntcy-slim-auth</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.19.1&quot;</span>
+<span class="n">agntcy-slim-config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.18.1&quot;</span>
+<span class="n">agntcy-slim-datapath</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.20.1&quot;</span>
 <span class="n">anyhow</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;1&quot;</span>
 <span class="n">futures</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.3&quot;</span>
 <span class="n">prost</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.14&quot;</span>
@@ -5484,7 +5486,7 @@
 <span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">target=ts</span>
 <span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">import_extension=js</span>
 </code></pre></div>
-<p>This generates <code>types/example_pb.ts</code> (protobuf-es message types) and <code>types/example_slimrpc.ts</code> containing <code>TestServicer</code>, <code>registerTestServicer</code>, <code>TestClient</code>, and <code>TestGroupClient</code>.</p>
+<p>This generates <code>types/example_pb.ts</code> (protobuf-es message types) and <code>types/example_slimrpc.ts</code> containing <code>TestServicer</code>, <code>registerTestServicer</code>, <code>TestClient</code>, and <code>TestGroupClient</code>. The generated code needs the protobuf-es runtime: <code>npm install @bufbuild/protobuf</code> (v2).</p>
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="c1"># buf.gen.yaml</span>
@@ -5499,7 +5501,10 @@
 <span class="w">    </span><span class="nt">out</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Generated</span>
 <span class="w">    </span><span class="nt">opt</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">base_namespace=ExampleService,types_namespace=ExampleService</span>
 </code></pre></div>
-<p>This generates the C# protobuf classes and <code>example_slimrpc.cs</code> containing <code>TestClient</code>, <code>ITestServer</code>, <code>UnimplementedTestServer</code>, and <code>TestServerRegistration</code>.</p>
+<p>This generates the C# protobuf classes and <code>example_slimrpc.cs</code> containing <code>TestClient</code>, <code>TestGroupClient</code>, <code>ITestServer</code>, <code>UnimplementedTestServer</code>, and <code>TestServerRegistration</code>.</p>
+<p>The generated code needs the SLIMRPC runtime, which ships as a separate NuGet package (it pulls in <code>Agntcy.Slim</code> and <code>Google.Protobuf</code>):</p>
+<div class="highlight"><pre><span></span><code>dotnet<span class="w"> </span>add<span class="w"> </span>package<span class="w"> </span>Agntcy.Slim.SlimRpc
+</code></pre></div>
 </div>
 </div>
 </div>
@@ -5991,8 +5996,12 @@
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">slim_bindings</span>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">slim_bindings</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">example_service.example_pb2_slimrpc</span><span class="w"> </span><span class="kn">import</span> <span class="n">add_TestServicer_to_server</span>
+
+<span class="c1"># Required: handlers are invoked from Rust and need the running event loop</span>
+<span class="n">slim_bindings</span><span class="o">.</span><span class="n">uniffi_set_event_loop</span><span class="p">(</span><span class="n">asyncio</span><span class="o">.</span><span class="n">get_running_loop</span><span class="p">())</span>
 
 <span class="c1"># app and conn_id come from the prerequisite tutorials</span>
 <span class="n">rpc_server</span> <span class="o">=</span> <span class="n">slim_bindings</span><span class="o">.</span><span class="n">Server</span><span class="o">.</span><span class="n">new_with_connection</span><span class="p">(</span><span class="n">app</span><span class="p">,</span> <span class="n">local_name</span><span class="p">,</span> <span class="n">conn_id</span><span class="p">)</span>
@@ -6065,7 +6074,8 @@
 <ul>
 <li><a href="https://github.com/agntcy/slim-bindings/blob/main/python/examples/slimrpc/simple/server.py">Python server example</a></li>
 <li><a href="https://github.com/agntcy/slim-bindings/blob/main/go/examples/slimrpc/simple/cmd/server/server.go">Go server example</a></li>
-<li><a href="https://github.com/agntcy/slim-bindings/tree/main/kotlin/examples/slimrpc/simple">Java/Kotlin server example</a></li>
+<li><a href="https://github.com/agntcy/slim-bindings/blob/main/java/examples/slimrpc/simple/src/main/java/com/example_service/example/server/SlimrpcServerMain.java">Java server example</a></li>
+<li><a href="https://github.com/agntcy/slim-bindings/blob/main/kotlin/examples/slimrpc/simple/src/main/kotlin/com/example_service/example/server/SlimrpcServerMain.kt">Kotlin server example</a></li>
 <li><a href="https://github.com/agntcy/slim-bindings/blob/main/node/examples/slimrpc/simple/server.ts">Node.js server example</a></li>
 <li><a href="https://github.com/agntcy/slim-bindings/tree/main/dotnet/Slim.Examples.SlimRpc">.NET server example</a></li>
 </ul>

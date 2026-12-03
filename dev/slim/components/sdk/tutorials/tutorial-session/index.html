@@ -5686,9 +5686,9 @@
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="k">import</span><span class="w"> </span><span class="nx">slimBindings</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">&#39;@agntcy/slim-bindings&#39;</span><span class="p">;</span>
+<div class="highlight"><pre><span></span><code><span class="k">import</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">AppLike</span><span class="p">,</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">NameLike</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">&#39;@agntcy/slim-bindings&#39;</span><span class="p">;</span>
 
-<span class="k">async</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">runClient</span><span class="p">(</span><span class="nx">app</span><span class="p">,</span><span class="w"> </span><span class="nx">remoteName</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="k">async</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">runClient</span><span class="p">(</span><span class="nx">app</span><span class="o">:</span><span class="w"> </span><span class="kt">AppLike</span><span class="p">,</span><span class="w"> </span><span class="nx">remoteName</span><span class="o">:</span><span class="w"> </span><span class="kt">NameLike</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">sessionConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span>
 <span class="w">        </span><span class="nx">sessionType</span><span class="o">:</span><span class="w"> </span><span class="kt">slimBindings.SessionType.PointToPoint</span><span class="p">,</span>
 <span class="w">        </span><span class="nx">maxRetries</span><span class="o">:</span><span class="w"> </span><span class="kt">5</span><span class="p">,</span>
@@ -6023,7 +6023,7 @@ routing is required when <code>default_gateway</code> is set to <code>off</code>
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="k">await</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">publishAndWaitAsync</span><span class="p">(</span><span class="nx">Buffer</span><span class="p">.</span><span class="kr">from</span><span class="p">(</span><span class="s2">&quot;hello&quot;</span><span class="p">),</span><span class="w"> </span><span class="kc">undefined</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">);</span>
+<div class="highlight"><pre><span></span><code><span class="k">await</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">publishAndWaitAsync</span><span class="p">(</span><span class="ow">new</span><span class="w"> </span><span class="nx">TextEncoder</span><span class="p">().</span><span class="nx">encode</span><span class="p">(</span><span class="s2">&quot;hello&quot;</span><span class="p">).</span><span class="nx">buffer</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">);</span>
 </code></pre></div>
 </div>
 <div class="tabbed-block">
@@ -6031,8 +6031,8 @@ routing is required when <code>default_gateway</code> is set to <code>off</code>
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="c1">// Payload is Uint8Array in React Native</span>
-<span class="kd">const</span><span class="w"> </span><span class="nx">payload</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nb">Uint8Array</span><span class="p">(</span><span class="s2">&quot;hello&quot;</span><span class="p">.</span><span class="nx">split</span><span class="p">(</span><span class="s1">&#39;&#39;</span><span class="p">).</span><span class="nx">map</span><span class="p">(</span><span class="nx">c</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">c</span><span class="p">.</span><span class="nx">charCodeAt</span><span class="p">(</span><span class="mf">0</span><span class="p">)));</span>
+<div class="highlight"><pre><span></span><code><span class="c1">// Payload is an ArrayBuffer</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">payload</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nb">Uint8Array</span><span class="p">(</span><span class="s2">&quot;hello&quot;</span><span class="p">.</span><span class="nx">split</span><span class="p">(</span><span class="s1">&#39;&#39;</span><span class="p">).</span><span class="nx">map</span><span class="p">(</span><span class="nx">c</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">c</span><span class="p">.</span><span class="nx">charCodeAt</span><span class="p">(</span><span class="mf">0</span><span class="p">))).</span><span class="nx">buffer</span><span class="p">;</span>
 <span class="k">await</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">publishAndWaitAsync</span><span class="p">(</span><span class="nx">payload</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">);</span>
 </code></pre></div>
 </div>
@@ -6110,10 +6110,14 @@ routing is required when <code>default_gateway</code> is set to <code>off</code>
 <div class="tabbed-set tabbed-alternate" data-tabs="6:8"><input checked="checked" id="__tabbed_6_1" name="__tabbed_6" type="radio" /><input id="__tabbed_6_2" name="__tabbed_6" type="radio" /><input id="__tabbed_6_3" name="__tabbed_6" type="radio" /><input id="__tabbed_6_4" name="__tabbed_6" type="radio" /><input id="__tabbed_6_5" name="__tabbed_6" type="radio" /><input id="__tabbed_6_6" name="__tabbed_6" type="radio" /><input id="__tabbed_6_7" name="__tabbed_6" type="radio" /><input id="__tabbed_6_8" name="__tabbed_6" type="radio" /><div class="tabbed-labels"><label for="__tabbed_6_1">Rust</label><label for="__tabbed_6_2">Python</label><label for="__tabbed_6_3">Go</label><label for="__tabbed_6_4">Java</label><label for="__tabbed_6_5">Kotlin</label><label for="__tabbed_6_6">Node.js</label><label for="__tabbed_6_7">.NET</label><label for="__tabbed_6_8">React Native</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="c1">// Reply to the sender of a received message, on the connection it arrived on</span>
-<span class="n">session</span>
+<div class="highlight"><pre><span></span><code><span class="c1">// Inside a receive loop (see Receiving a Session), where msg is a received message</span>
+<span class="c1">// Reply to the sender of a received message, on the connection it arrived on</span>
+<span class="k">if</span><span class="w"> </span><span class="kd">let</span><span class="w"> </span><span class="nb">Err</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">session</span>
 <span class="w">    </span><span class="p">.</span><span class="n">publish_to</span><span class="p">(</span><span class="o">&amp;</span><span class="n">msg</span><span class="p">.</span><span class="n">get_source</span><span class="p">(),</span><span class="w"> </span><span class="n">msg</span><span class="p">.</span><span class="n">get_incoming_conn</span><span class="p">(),</span><span class="w"> </span><span class="s">b&quot;private reply&quot;</span><span class="p">.</span><span class="n">to_vec</span><span class="p">(),</span><span class="w"> </span><span class="nb">None</span><span class="p">,</span><span class="w"> </span><span class="nb">None</span><span class="p">)</span>
-<span class="w">    </span><span class="p">.</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="p">.</span><span class="k">await</span>
+<span class="p">{</span>
+<span class="w">    </span><span class="fm">eprintln!</span><span class="p">(</span><span class="s">&quot;Reply failed: {e}&quot;</span><span class="p">);</span>
+<span class="p">}</span>
 </code></pre></div>
 </div>
 <div class="tabbed-block">
@@ -6148,7 +6152,7 @@ routing is required when <code>default_gateway</code> is set to <code>off</code>
 <div class="highlight"><pre><span></span><code><span class="c1">// msg is obtained from session.getMessageAsync(...)</span>
 <span class="k">await</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">publishToAndWaitAsync</span><span class="p">(</span>
 <span class="w">    </span><span class="nx">msg</span><span class="p">.</span><span class="nx">context</span><span class="p">,</span>
-<span class="w">    </span><span class="nx">Buffer</span><span class="p">.</span><span class="kr">from</span><span class="p">(</span><span class="s2">&quot;private reply&quot;</span><span class="p">),</span>
+<span class="w">    </span><span class="ow">new</span><span class="w"> </span><span class="nx">TextEncoder</span><span class="p">().</span><span class="nx">encode</span><span class="p">(</span><span class="s2">&quot;private reply&quot;</span><span class="p">).</span><span class="nx">buffer</span><span class="p">,</span>
 <span class="w">    </span><span class="kc">undefined</span><span class="p">,</span>
 <span class="w">    </span><span class="kc">undefined</span>
 <span class="p">);</span>
@@ -6161,7 +6165,7 @@ routing is required when <code>default_gateway</code> is set to <code>off</code>
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="c1">// msg is obtained from session.getMessageAsync(...)</span>
-<span class="kd">const</span><span class="w"> </span><span class="nx">payload</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nb">Uint8Array</span><span class="p">(</span><span class="s2">&quot;private reply&quot;</span><span class="p">.</span><span class="nx">split</span><span class="p">(</span><span class="s1">&#39;&#39;</span><span class="p">).</span><span class="nx">map</span><span class="p">(</span><span class="nx">c</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">c</span><span class="p">.</span><span class="nx">charCodeAt</span><span class="p">(</span><span class="mf">0</span><span class="p">)));</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">payload</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nb">Uint8Array</span><span class="p">(</span><span class="s2">&quot;private reply&quot;</span><span class="p">.</span><span class="nx">split</span><span class="p">(</span><span class="s1">&#39;&#39;</span><span class="p">).</span><span class="nx">map</span><span class="p">(</span><span class="nx">c</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">c</span><span class="p">.</span><span class="nx">charCodeAt</span><span class="p">(</span><span class="mf">0</span><span class="p">))).</span><span class="nx">buffer</span><span class="p">;</span>
 <span class="k">await</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">publishToAndWaitAsync</span><span class="p">(</span><span class="nx">msg</span><span class="p">.</span><span class="nx">context</span><span class="p">,</span><span class="w"> </span><span class="nx">payload</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">);</span>
 </code></pre></div>
 </div>
@@ -6221,7 +6225,7 @@ routing is required when <code>default_gateway</code> is set to <code>off</code>
 <h3 id="end-to-end-encryption">End-to-End Encryption</h3>
 <p>Provide an <code>MlsSettings</code> object in the <code>SessionConfig</code> to enable MLS-based end-to-end encryption. The <code>header_integrity_validation_percent</code> field controls what percentage of message headers are validated (100 = all headers).</p>
 <p>The session layer handles all key establishment automatically — your application code stays the same.</p>
-<p>The examples in this tutorial already have MLS enabled. To disable it, set <code>mls_settings=None</code> / <code>MlsSettings = null</code> / <code>mlsSettings = nil</code> / omit the <code>MlsSettings</code> argument.</p>
+<p>The examples in this tutorial already have MLS enabled. To disable it, set <code>mls_settings=None</code> / <code>MlsSettings = null</code> / <code>MlsSettings: nil</code> / omit the <code>MlsSettings</code> argument.</p>
 <h2 id="runnable-examples">Runnable Examples</h2>
 <p>The <a href="https://github.com/agntcy/slim-bindings">slim-bindings repository</a> contains complete, runnable examples:</p>
 <ul>

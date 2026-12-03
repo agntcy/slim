@@ -4068,6 +4068,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5280,6 +5291,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5609,7 +5631,9 @@
 <h3 id="type-notes">Type notes</h3>
 <p>64-bit values (like the connection ID from <code>connectAsync</code>) are real <code>bigint</code> end to end — pass them through as-is rather than converting to <code>Number</code>. Enum-typed fields (like <code>SessionConfig.sessionType</code>) are real TypeScript enums (<code>SessionType.PointToPoint</code>), not string literals.</p>
 <h3 id="session-configuration">Session Configuration</h3>
-<div class="highlight"><pre><span></span><code><span class="kd">const</span><span class="w"> </span><span class="nx">sessionConfig</span><span class="o">:</span><span class="w"> </span><span class="kt">slimBindings.SessionConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span>
+<div class="highlight"><pre><span></span><code><span class="k">import</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">SessionConfig</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">&#39;@agntcy/slim-bindings&#39;</span><span class="p">;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">sessionConfig</span><span class="o">:</span><span class="w"> </span><span class="kt">SessionConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span>
 <span class="w">  </span><span class="nx">sessionType</span><span class="o">:</span><span class="w"> </span><span class="kt">slimBindings.SessionType.PointToPoint</span><span class="p">,</span>
 <span class="w">  </span><span class="nx">metadata</span><span class="o">:</span><span class="w"> </span><span class="kt">new</span><span class="w"> </span><span class="nb">Map</span><span class="p">(),</span>
 <span class="w">  </span><span class="nx">mlsSettings</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">headerIntegrityValidationPercent</span><span class="o">:</span><span class="w"> </span><span class="kt">100</span><span class="w"> </span><span class="p">},</span>
@@ -5617,7 +5641,32 @@
 
 <span class="kd">const</span><span class="w"> </span><span class="nx">session</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">createSessionAndWaitAsync</span><span class="p">(</span><span class="nx">sessionConfig</span><span class="p">,</span><span class="w"> </span><span class="nx">remoteName</span><span class="p">);</span>
 </code></pre></div>
-<p>Annotate the object as <code>SessionConfig</code> rather than leaving it inferred — that is what catches an unknown field, which is otherwise accepted and silently ignored. <code>metadata</code> is required, <code>maxRetries</code> and <code>interval</code> fall back to the SLIM defaults, and omitting <code>mlsSettings</code> disables MLS.</p>
+<p>Annotate the object as <code>SessionConfig</code> rather than leaving it inferred — that is what catches an unknown field, which is otherwise accepted and silently ignored. <code>metadata</code> is required, omitting <code>maxRetries</code> or <code>interval</code> gives fire-and-forget delivery (no acknowledgements, no retransmission), and omitting <code>mlsSettings</code> disables MLS. The type comes from a named import: the default export is a value, so <code>slimBindings.SessionConfig</code> is not a type.</p>
+<h2 id="app-identity">App Identity</h2>
+<p>An app is created with one of three identities, described in <a href="../tutorials/tutorial-app/#other-app-identities">Creating an App</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Identity</th>
+<th>Call on <code>Service</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared secret (development only)</td>
+<td><code>createAppWithSecret(name, secret)</code></td>
+</tr>
+<tr>
+<td><code>did:key</code></td>
+<td><code>createAppWithDidKeyAsync(name, privateKeyPem, trustedKeys, direction)</code></td>
+</tr>
+<tr>
+<td>Custom (<code>IdentityProvider</code> and <code>IdentityVerifier</code>)</td>
+<td><code>createAppWithCustomIdentityAsync(name, provider, verifier, direction)</code></td>
+</tr>
+</tbody>
+</table>
+<p>The did:key and custom calls return a <code>Promise</code>; the variants without <code>Async</code> block the event loop until the app is created. <code>App</code> has matching constructors (<code>App.newWithDidKeyAsync</code>, <code>App.newWithCustomIdentityAsync</code>). <code>didKeyOfPrivateKey(privateKeyPem)</code> returns an app's <code>did:key</code>, and <code>generateSignatureKeys()</code> creates a key pair for a custom <code>IdentityProvider</code>.</p>
 <h2 id="transport-authentication">Transport Authentication</h2>
 <p>Separate from the app identity passed to <code>createAppWithSecret</code>, the gRPC connection to a SLIM node can carry its own credentials via <code>config.auth</code>.</p>
 <h3 id="oidc-client-credentials">OIDC (client credentials)</h3>
@@ -5660,15 +5709,13 @@
 <span class="w">    </span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;oidc&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;issuer_url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://auth.example.com&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;client_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;my-client&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;audience&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slim&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;policy&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;cel&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;\&quot;admin\&quot; in claims.groups&quot;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>The schema matches the <a href="https://github.com/agntcy/slim/blob/slim-v2.0.0/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository.</p>
+<p>The format follows the <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository. The generated schema does not yet list the <code>oidc</code> auth type; its field names follow <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/client.rs"><code>crates/config/src/client.rs</code></a> and <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/auth/oidc.rs"><code>crates/config/src/auth/oidc.rs</code></a>.</p>
 <h2 id="slimrpc">SLIMRPC</h2>
-<p>The Node.js SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the <code>protoc-gen-slimrpc-node</code> plugin and add it to your <code>buf.gen.yaml</code> alongside the standard protobuf-es plugin. See the <a href="../slimrpc/compiler/">SLIMRPC Compiler</a> and the <a href="../tutorials/slimrpc/tutorial-serve/">Serving</a> and <a href="../tutorials/slimrpc/tutorial-client/">Client</a> tutorials.</p>
+<p>The Node.js SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the <code>protoc-gen-slimrpc-node</code> plugin and add it to your <code>buf.gen.yaml</code> alongside the standard protobuf-es plugin. The generated code needs the protobuf-es runtime in your project: <code>npm install @bufbuild/protobuf</code> (v2). See the <a href="../slimrpc/compiler/">SLIMRPC Compiler</a> and the <a href="../tutorials/slimrpc/tutorial-serve/">Serving</a> and <a href="../tutorials/slimrpc/tutorial-client/">Client</a> tutorials.</p>
 <h2 id="examples">Examples</h2>
 <p>The <a href="https://github.com/agntcy/slim-bindings/tree/main/node">slim-bindings/node</a> directory includes complete working examples:</p>
 <table>
@@ -5728,6 +5775,16 @@ task<span class="w"> </span>example:slimrpc:client
 <td>Supported</td>
 </tr>
 <tr>
+<td>Linux (musl)</td>
+<td>x86_64</td>
+<td>Supported</td>
+</tr>
+<tr>
+<td>Linux (musl)</td>
+<td>aarch64</td>
+<td>Supported</td>
+</tr>
+<tr>
 <td>macOS</td>
 <td>x86_64</td>
 <td>Supported</td>
@@ -5740,6 +5797,11 @@ task<span class="w"> </span>example:slimrpc:client
 <tr>
 <td>Windows</td>
 <td>x86_64</td>
+<td>Supported</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td>aarch64</td>
 <td>Supported</td>
 </tr>
 </tbody>

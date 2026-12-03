@@ -3973,6 +3973,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5258,6 +5269,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5480,7 +5502,7 @@
 
 
 <h1 id="net-sdk">.NET SDK</h1>
-<p>The SLIM .NET SDK (<code>Agntcy.Slim</code>) provides an idiomatic C# API for building applications on SLIM. Bindings are generated from the same Rust core as every other language binding via <a href="https://github.com/NordSecurity/uniffi-bindgen-cs">uniffi-bindgen-cs</a>, with full async/await support, <code>CancellationToken</code> integration, and native libraries bundled for all supported platforms.</p>
+<p>The SLIM .NET SDK (<code>Agntcy.Slim</code>) provides an idiomatic C# API for building applications on SLIM. Bindings are generated from the same Rust core as every other language binding via <a href="https://github.com/NordSecurity/uniffi-bindgen-cs">uniffi-bindgen-cs</a>, with full async/await support (<code>*Async</code> methods accept a <code>CancellationToken</code>, checked before the call starts; use the <code>timeout</code> parameters to bound waits), and native libraries bundled for all supported platforms.</p>
 <h2 id="requirements">Requirements</h2>
 <table>
 <thead>
@@ -5515,7 +5537,7 @@
 <div class="tabbed-block">
 <p>Add to your <code>.csproj</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">&lt;ItemGroup&gt;</span>
-<span class="w">  </span><span class="nt">&lt;PackageReference</span><span class="w"> </span><span class="na">Include=</span><span class="s">&quot;Agntcy.Slim&quot;</span><span class="w"> </span><span class="na">Version=</span><span class="s">&quot;3.3.9&quot;</span><span class="w"> </span><span class="nt">/&gt;</span>
+<span class="w">  </span><span class="nt">&lt;PackageReference</span><span class="w"> </span><span class="na">Include=</span><span class="s">&quot;Agntcy.Slim&quot;</span><span class="w"> </span><span class="na">Version=</span><span class="s">&quot;3.5.0&quot;</span><span class="w"> </span><span class="nt">/&gt;</span>
 <span class="nt">&lt;/ItemGroup&gt;</span>
 </code></pre></div>
 </div>
@@ -5525,6 +5547,7 @@
 </div>
 </div>
 </div>
+<p>For SLIMRPC, also add the separate <code>Agntcy.Slim.SlimRpc</code> package (<code>dotnet add package Agntcy.Slim.SlimRpc</code>); see <a href="#slimrpc">SLIMRPC</a>.</p>
 <h2 id="getting-started">Getting Started</h2>
 <p>The <a href="../tutorials/">SDK tutorials</a> build a full application step by step — initialising the service, connecting to a node, creating an app, opening sessions, receiving messages, and adding persistence — with .NET snippets shown alongside every other binding.</p>
 <p>Start with <a href="../tutorials/tutorial-connect/">Connecting to SLIM</a>.</p>
@@ -5595,6 +5618,31 @@
 <span class="k">using</span><span class="w"> </span><span class="nn">var</span><span class="w"> </span><span class="n">session</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">CreateSessionAsync</span><span class="p">(</span><span class="n">remoteName</span><span class="p">,</span><span class="w"> </span><span class="n">sessionConfig</span><span class="p">);</span>
 </code></pre></div>
 <p>Every property has a default (<code>MaxRetries</code> 5, <code>RetryInterval</code> one second, <code>HeaderIntegrityValidationPercent</code> 100), so set only what you change. A null <code>MlsSettings</code> disables MLS. Note that the destination comes before the config on <code>CreateSessionAsync</code>.</p>
+<h2 id="app-identity">App Identity</h2>
+<p>An app is created with one of three identities, described in <a href="../tutorials/tutorial-app/#other-app-identities">Creating an App</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Identity</th>
+<th>Call on <code>Service</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared secret (development only)</td>
+<td><code>CreateApp(name, secret)</code></td>
+</tr>
+<tr>
+<td><code>did:key</code></td>
+<td><code>CreateAppWithDidKeyAsync(name, privateKeyPem, trustedKeys)</code></td>
+</tr>
+<tr>
+<td>Custom (<code>IdentityProvider</code> and <code>IdentityVerifier</code>)</td>
+<td><code>App.NewWithCustomIdentityAsync(name, provider, verifier, Direction.Bidirectional)</code> from the generated <code>uniffi.slim_bindings</code> namespace; <code>SlimService</code> does not wrap it yet</td>
+</tr>
+</tbody>
+</table>
+<p><code>CreateAppWithDidKey</code> is the blocking variant. A custom identity takes the generated <code>Name</code>, not <code>SlimName</code>, and returns the generated <code>App</code>. <code>Slim.DidKeyOfPrivateKey(privateKeyPem)</code> returns an app's <code>did:key</code>, and <code>SlimBindingsMethods.GenerateSignatureKeys()</code> (in <code>uniffi.slim_bindings</code>) creates a key pair for a custom <code>IdentityProvider</code>.</p>
 <h2 id="transport-authentication">Transport Authentication</h2>
 <p>Separate from the app identity passed to <code>CreateApp</code>, the gRPC connection to a SLIM node can carry its own credentials.</p>
 <h3 id="oidc-client-credentials">OIDC (client credentials)</h3>
@@ -5634,16 +5682,17 @@
 <span class="w">    </span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;oidc&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;issuer_url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://auth.example.com&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;client_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;my-client&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;audience&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slim&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;policy&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;cel&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;\&quot;admin\&quot; in claims.groups&quot;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>The schema matches the <a href="https://github.com/agntcy/slim/blob/slim-v2.0.0/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository.</p>
+<p>The format follows the <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository. The generated schema does not yet list the <code>oidc</code> auth type; its field names follow <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/client.rs"><code>crates/config/src/client.rs</code></a> and <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/auth/oidc.rs"><code>crates/config/src/auth/oidc.rs</code></a>.</p>
 <h2 id="slimrpc">SLIMRPC</h2>
-<p>The .NET SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the <code>protoc-gen-slimrpc-csharp</code> plugin and add it to your <code>buf.gen.yaml</code> alongside the standard C# protobuf plugin. See the <a href="../slimrpc/compiler/">SLIMRPC Compiler</a> and the <a href="../tutorials/slimrpc/tutorial-serve/">Serving</a> and <a href="../tutorials/slimrpc/tutorial-client/">Client</a> tutorials.</p>
-<p>Generated code lives in the <code>Agntcy.Slim.SlimRpc</code> namespace.</p>
+<p>SLIMRPC support for Protobuf-based RPC over SLIM ships as a separate package, <code>Agntcy.Slim.SlimRpc</code>, which depends on <code>Agntcy.Slim</code> and <code>Google.Protobuf</code>:</p>
+<div class="highlight"><pre><span></span><code>dotnet<span class="w"> </span>add<span class="w"> </span>package<span class="w"> </span>Agntcy.Slim.SlimRpc
+</code></pre></div>
+<p>Install the <code>protoc-gen-slimrpc-csharp</code> plugin and add it to your <code>buf.gen.yaml</code> alongside the standard C# protobuf plugin. See the <a href="../slimrpc/compiler/">SLIMRPC Compiler</a> and the <a href="../tutorials/slimrpc/tutorial-serve/">Serving</a> and <a href="../tutorials/slimrpc/tutorial-client/">Client</a> tutorials.</p>
+<p>Generated stubs (<code>TestClient</code>, <code>TestGroupClient</code>, <code>ITestServer</code>, <code>TestServerRegistration</code>) are placed in your proto's C# namespace (set with <code>base_namespace</code>, e.g. <code>ExampleService</code>). The runtime helpers they use (<code>SlimRpcChannelFactory</code>, <code>SlimRpcServerFactory</code>, <code>SlimRpcContext</code>, <code>MulticastItem&lt;T&gt;</code>) live in the <code>Agntcy.Slim.SlimRpc</code> namespace of the <code>Agntcy.Slim.SlimRpc</code> package.</p>
 <h2 id="examples">Examples</h2>
 <p>The <a href="https://github.com/agntcy/slim-bindings/tree/main/dotnet">slim-bindings/dotnet</a> directory includes complete working examples:</p>
 <table>

@@ -5247,7 +5247,7 @@
 <h2 id="prerequisites">Prerequisites</h2>
 <ul>
 <li>macOS, Linux, or Windows</li>
-<li>One of: Python 3.10+, Go 1.23+, Java 17+, Kotlin, Node.js 18+, .NET 8+</li>
+<li>One of: Python 3.10+, Go 1.23+, Java (JDK 21, run with <code>--enable-preview</code>), Kotlin (JDK 17+), Node.js 18+, .NET 8+</li>
 </ul>
 <h2 id="step-1-install-slimctl">Step 1: Install slimctl</h2>
 <p><code>slimctl</code> is the quickest way to start a local SLIM node. Install it for your platform:</p>
@@ -5259,7 +5259,7 @@ brew<span class="w"> </span>install<span class="w"> </span>slimctl
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.4.6/slimctl-darwin-arm64.tar.gz
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-arm64.tar.gz
 tar<span class="w"> </span>-xzf<span class="w"> </span>slimctl-darwin-arm64.tar.gz
 sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </span>/usr/local/bin/
 </code></pre></div>
@@ -5271,7 +5271,7 @@ sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </
 </div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.4.6/slimctl-darwin-amd64.tar.gz
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-amd64.tar.gz
 tar<span class="w"> </span>-xzf<span class="w"> </span>slimctl-darwin-amd64.tar.gz
 sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </span>/usr/local/bin/
 </code></pre></div>
@@ -5283,19 +5283,19 @@ sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </
 </div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.4.6/slimctl-linux-amd64-gnu.tar.gz
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-amd64-gnu.tar.gz
 tar<span class="w"> </span>-xzf<span class="w"> </span>slimctl-linux-amd64-gnu.tar.gz
 sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </span>/usr/local/bin/
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.4.6/slimctl-linux-arm64-gnu.tar.gz
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-arm64-gnu.tar.gz
 tar<span class="w"> </span>-xzf<span class="w"> </span>slimctl-linux-arm64-gnu.tar.gz
 sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </span>/usr/local/bin/
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<p>Download the binary from the <a href="https://github.com/agntcy/slim/releases/download/slimctl-v3.4.6/slimctl-windows-amd64.zip">GitHub releases page</a> and add it to your <code>PATH</code>. See <a href="../components/cli/install/">CLI Installation</a> for full Windows instructions.</p>
+<p>Download the binary from the <a href="https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip">GitHub releases page</a> and add it to your <code>PATH</code>. See <a href="../components/cli/install/">CLI Installation</a> for full Windows instructions.</p>
 </div>
 </div>
 </div>
@@ -5316,7 +5316,7 @@ sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>go<span class="w"> </span>get<span class="w"> </span>github.com/agntcy/slim-bindings-go/v3@v3.3.9
+<div class="highlight"><pre><span></span><code>go<span class="w"> </span>get<span class="w"> </span>github.com/agntcy/slim-bindings-go/v3@v3.5.0
 <span class="c1"># Run the setup tool to download the native library</span>
 go<span class="w"> </span>run<span class="w"> </span>github.com/agntcy/slim-bindings-go/v3/cmd/slim-bindings-setup
 </code></pre></div>
@@ -5324,14 +5324,28 @@ go<span class="w"> </span>run<span class="w"> </span>github.com/agntcy/slim-bind
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="c1">// build.gradle.kts</span>
 <span class="n">dependencies</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;io.agntcy.slim:slim-bindings-java:3.3.9&quot;</span><span class="p">)</span>
+<span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;io.agntcy.slim:slim-bindings-java:3.5.0&quot;</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="n">java</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">toolchain</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="n">languageVersion</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">JavaLanguageVersion</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="m">21</span><span class="p">)</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">}</span>
+
+<span class="n">tasks</span><span class="p">.</span><span class="na">withType</span><span class="o">&lt;</span><span class="n">JavaCompile</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">options</span><span class="p">.</span><span class="na">compilerArgs</span><span class="p">.</span><span class="na">add</span><span class="p">(</span><span class="s">&quot;--enable-preview&quot;</span><span class="p">)</span>
+<span class="p">}</span>
+<span class="n">tasks</span><span class="p">.</span><span class="na">withType</span><span class="o">&lt;</span><span class="n">JavaExec</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">jvmArgs</span><span class="p">(</span><span class="s">&quot;--enable-preview&quot;</span><span class="p">)</span>
 <span class="p">}</span>
 </code></pre></div>
+<p>The Java bindings need JDK 21 with preview features enabled and the native library on the library path. See the <a href="../components/sdk/java/#requirements">Java guide</a> for the JVM flags and native-library setup.</p>
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="c1">// build.gradle.kts</span>
 <span class="n">dependencies</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;io.agntcy.slim:slim-bindings-kotlin:3.3.9&quot;</span><span class="p">)</span>
+<span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;io.agntcy.slim:slim-bindings-kotlin:3.5.0&quot;</span><span class="p">)</span>
 <span class="p">}</span>
 </code></pre></div>
 </div>
@@ -5343,7 +5357,7 @@ go<span class="w"> </span>run<span class="w"> </span>github.com/agntcy/slim-bind
 <div class="highlight"><pre><span></span><code>dotnet<span class="w"> </span>add<span class="w"> </span>package<span class="w"> </span>Agntcy.Slim
 </code></pre></div>
 <p>Or add to your <code>.csproj</code>:</p>
-<div class="highlight"><pre><span></span><code><span class="nt">&lt;PackageReference</span><span class="w"> </span><span class="na">Include=</span><span class="s">&quot;Agntcy.Slim&quot;</span><span class="w"> </span><span class="na">Version=</span><span class="s">&quot;3.3.9&quot;</span><span class="w"> </span><span class="nt">/&gt;</span>
+<div class="highlight"><pre><span></span><code><span class="nt">&lt;PackageReference</span><span class="w"> </span><span class="na">Include=</span><span class="s">&quot;Agntcy.Slim&quot;</span><span class="w"> </span><span class="na">Version=</span><span class="s">&quot;3.5.0&quot;</span><span class="w"> </span><span class="nt">/&gt;</span>
 </code></pre></div>
 <p>The NuGet package includes native libraries for all supported platforms — no additional setup required. See the <a href="../components/sdk/dotnet/">.NET SDK guide</a> for API details and examples.</p>
 </div>
@@ -5502,7 +5516,7 @@ go<span class="w"> </span>run<span class="w"> </span>github.com/agntcy/slim-bind
 
 <span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">Name</span><span class="p">(</span><span class="s2">&quot;myorg&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;my-service&quot;</span><span class="p">);</span>
 <span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">createAppWithSecret</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;change-me-before-going-to-production&quot;</span><span class="p">);</span>
-<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">subscribeAsync</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="nb">BigInt</span><span class="p">(</span><span class="nx">connId</span><span class="p">));</span>
+<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">subscribeAsync</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="nx">connId</span><span class="p">);</span>
 
 <span class="w">    </span><span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="sb">`App ready: </span><span class="si">${</span><span class="nx">localName</span><span class="si">}</span><span class="sb">, id=</span><span class="si">${</span><span class="nx">app</span><span class="p">.</span><span class="nx">id</span><span class="p">()</span><span class="si">}</span><span class="sb">`</span><span class="p">);</span>
 <span class="w">    </span><span class="c1">// app and connId are passed to create_session in the next tutorial</span>
@@ -5535,7 +5549,7 @@ go<span class="w"> </span>run<span class="w"> </span>github.com/agntcy/slim-bind
 <span class="kd">const</span><span class="w"> </span><span class="nx">service</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">getGlobalService</span><span class="p">();</span>
 
 <span class="kd">const</span><span class="w"> </span><span class="nx">config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">newInsecureClientConfig</span><span class="p">(</span><span class="s2">&quot;http://192.168.1.x:46357&quot;</span><span class="p">);</span>
-<span class="kd">const</span><span class="w"> </span><span class="nx">connId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">connect</span><span class="p">(</span><span class="nx">config</span><span class="p">);</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">connId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">connectAsync</span><span class="p">(</span><span class="nx">config</span><span class="p">);</span>
 
 <span class="kd">const</span><span class="w"> </span><span class="nx">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">Name</span><span class="p">(</span><span class="s2">&quot;myorg&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;my-service&quot;</span><span class="p">);</span>
 <span class="kd">const</span><span class="w"> </span><span class="nx">app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">createAppWithSecret</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;change-me-before-going-to-production&quot;</span><span class="p">);</span>

@@ -3945,6 +3945,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5258,6 +5269,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5593,10 +5615,38 @@
 <span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
 <span class="p">}</span>
 </code></pre></div>
-<p><code>MaxRetries</code> and <code>Interval</code> are <code>*uint32</code> and <code>*time.Duration</code>; leaving them nil uses the SLIM defaults. A nil <code>MlsSettings</code> disables MLS.</p>
+<p><code>MaxRetries</code> and <code>Interval</code> are <code>*uint32</code> and <code>*time.Duration</code>; leaving either one nil gives fire-and-forget delivery (no acknowledgements, no retransmission). A nil <code>MlsSettings</code> disables MLS.</p>
+<h2 id="app-identity">App Identity</h2>
+<p>An app is created with one of three identities, described in <a href="../tutorials/tutorial-app/#other-app-identities">Creating an App</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Identity</th>
+<th>Call on <code>Service</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared secret (development only)</td>
+<td><code>CreateAppWithSecret(name, secret)</code></td>
+</tr>
+<tr>
+<td><code>did:key</code></td>
+<td><code>CreateAppWithDidKey(name, privateKeyPem, trustedKeys, direction)</code></td>
+</tr>
+<tr>
+<td>Custom (<code>IdentityProvider</code> and <code>IdentityVerifier</code>)</td>
+<td><code>CreateAppWithCustomIdentity(name, provider, verifier, direction)</code></td>
+</tr>
+</tbody>
+</table>
+<p>Each also has an <code>Async</code> variant, which blocks the same way in Go, and the package has matching constructors (<code>AppNewWithDidKey</code>, <code>AppNewWithCustomIdentity</code>). <code>DidKeyOfPrivateKey(privateKeyPem)</code> returns an app's <code>did:key</code>, and <code>GenerateSignatureKeys()</code> creates a key pair for a custom <code>IdentityProvider</code>.</p>
 <h2 id="transport-authentication">Transport Authentication</h2>
 <p>Separate from the app identity passed to <code>CreateAppWithSecret</code>, the gRPC connection to a SLIM node can carry its own credentials via <code>ClientConfig.Auth</code>.</p>
 <h3 id="oidc-client-credentials">OIDC (client credentials)</h3>
+<p>Optional fields are pointers. The OIDC snippets use a small package-level helper to take the address of a literal:</p>
+<div class="highlight"><pre><span></span><code><span class="kd">func</span><span class="w"> </span><span class="nx">ptr</span><span class="p">[</span><span class="nx">T</span><span class="w"> </span><span class="kt">any</span><span class="p">](</span><span class="nx">v</span><span class="w"> </span><span class="nx">T</span><span class="p">)</span><span class="w"> </span><span class="o">*</span><span class="nx">T</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="o">&amp;</span><span class="nx">v</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
 <div class="highlight"><pre><span></span><code><span class="nx">timeout</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="mi">30</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">time</span><span class="p">.</span><span class="nx">Second</span>
 <span class="kd">var</span><span class="w"> </span><span class="nx">auth</span><span class="w"> </span><span class="nx">slim</span><span class="p">.</span><span class="nx">ClientAuthenticationConfig</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="nx">slim</span><span class="p">.</span><span class="nx">ClientAuthenticationConfigOidc</span><span class="p">{</span>
 <span class="w">    </span><span class="nx">Config</span><span class="p">:</span><span class="w"> </span><span class="nx">slim</span><span class="p">.</span><span class="nx">OidcConfig</span><span class="p">{</span>
@@ -5640,13 +5690,11 @@
 <span class="w">    </span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;oidc&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;issuer_url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://auth.example.com&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;client_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;my-client&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;audience&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slim&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;policy&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;cel&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;\&quot;admin\&quot; in claims.groups&quot;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>The schema matches the <a href="https://github.com/agntcy/slim/blob/slim-v2.0.0/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository.</p>
+<p>The format follows the <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository. The generated schema does not yet list the <code>oidc</code> auth type; its field names follow <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/client.rs"><code>crates/config/src/client.rs</code></a> and <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/auth/oidc.rs"><code>crates/config/src/auth/oidc.rs</code></a>.</p>
 <h2 id="slimrpc">SLIMRPC</h2>
 <p>The Go SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the <code>protoc-gen-slimrpc-go</code> plugin and add it to your <code>buf.gen.yaml</code> alongside the standard Go protobuf plugin. See the <a href="../slimrpc/compiler/">SLIMRPC Compiler</a> and the <a href="../tutorials/slimrpc/tutorial-serve/">Serving</a> and <a href="../tutorials/slimrpc/tutorial-client/">Client</a> tutorials.</p>
 <h2 id="examples">Examples</h2>

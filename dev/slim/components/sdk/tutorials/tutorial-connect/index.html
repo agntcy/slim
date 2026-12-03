@@ -5289,6 +5289,19 @@
 <div class="tabbed-set tabbed-alternate" data-tabs="1:8"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><input id="__tabbed_1_4" name="__tabbed_1" type="radio" /><input id="__tabbed_1_5" name="__tabbed_1" type="radio" /><input id="__tabbed_1_6" name="__tabbed_1" type="radio" /><input id="__tabbed_1_7" name="__tabbed_1" type="radio" /><input id="__tabbed_1_8" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">Rust</label><label for="__tabbed_1_2">Python</label><label for="__tabbed_1_3">Go</label><label for="__tabbed_1_4">Java</label><label for="__tabbed_1_5">Kotlin</label><label for="__tabbed_1_6">Node.js</label><label for="__tabbed_1_7">.NET</label><label for="__tabbed_1_8">React Native</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
+<p>The Rust snippets in these tutorials use the SLIM crates directly. Add them to your <code>Cargo.toml</code>; <code>agntcy-slim-persistence</code> is needed only for <a href="../tutorial-persistence/">Session Persistence</a>:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># Cargo.toml</span>
+<span class="k">[dependencies]</span>
+<span class="n">agntcy-slim-service</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.15.1&quot;</span>
+<span class="n">agntcy-slim-auth</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.19.1&quot;</span>
+<span class="n">agntcy-slim-config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.18.1&quot;</span>
+<span class="n">agntcy-slim-datapath</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.20.1&quot;</span>
+<span class="n">agntcy-slim-session</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.8.2&quot;</span>
+<span class="n">agntcy-slim-persistence</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;0.2.4&quot;</span>
+<span class="n">anyhow</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;1&quot;</span>
+<span class="n">tokio</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">version</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">&quot;1&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">features</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;full&quot;</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+<p>The crates are imported as <code>slim_service</code>, <code>slim_auth</code> and so on.</p>
 <div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">slim_config</span><span class="p">::</span><span class="n">component</span><span class="p">::</span><span class="n">ComponentBuilder</span><span class="p">;</span>
 <span class="k">use</span><span class="w"> </span><span class="n">slim_service</span><span class="p">::</span><span class="n">Service</span><span class="p">;</span>
 
@@ -5303,7 +5316,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">slim_bindings</span>
 
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
-    <span class="c1"># Required for UniFFI async bindings</span>
+    <span class="c1"># Register the event loop for async callbacks from Rust (required for SLIMRPC servers)</span>
     <span class="n">slim_bindings</span><span class="o">.</span><span class="n">uniffi_set_event_loop</span><span class="p">(</span><span class="n">asyncio</span><span class="o">.</span><span class="n">get_running_loop</span><span class="p">())</span>
 
     <span class="c1"># Initialise the global SLIM service with defaults</span>
@@ -5479,9 +5492,9 @@
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="c1">// Create client config and connect — connect is synchronous in React Native</span>
+<div class="highlight"><pre><span></span><code><span class="c1">// Create client config and connect</span>
 <span class="kd">const</span><span class="w"> </span><span class="nx">config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">newInsecureClientConfig</span><span class="p">(</span><span class="s2">&quot;http://192.168.1.x:46357&quot;</span><span class="p">);</span>
-<span class="kd">const</span><span class="w"> </span><span class="nx">connId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">connect</span><span class="p">(</span><span class="nx">config</span><span class="p">);</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">connId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">connectAsync</span><span class="p">(</span><span class="nx">config</span><span class="p">);</span>
 
 <span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="sb">`Connected, connId=</span><span class="si">${</span><span class="nx">connId</span><span class="si">}</span><span class="sb">`</span><span class="p">);</span>
 </code></pre></div>
@@ -5629,7 +5642,7 @@
 <span class="kd">const</span><span class="w"> </span><span class="nx">service</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">getGlobalService</span><span class="p">();</span>
 
 <span class="kd">const</span><span class="w"> </span><span class="nx">config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">newInsecureClientConfig</span><span class="p">(</span><span class="s2">&quot;http://192.168.1.x:46357&quot;</span><span class="p">);</span>
-<span class="kd">const</span><span class="w"> </span><span class="nx">connId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">connect</span><span class="p">(</span><span class="nx">config</span><span class="p">);</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">connId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">connectAsync</span><span class="p">(</span><span class="nx">config</span><span class="p">);</span>
 
 <span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="sb">`Connected, connId=</span><span class="si">${</span><span class="nx">connId</span><span class="si">}</span><span class="sb">`</span><span class="p">);</span>
 <span class="c1">// service and connId are passed to createApp in the next tutorial</span>

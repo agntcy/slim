@@ -3917,6 +3917,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5258,6 +5269,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5582,7 +5604,7 @@
 </tr>
 </tbody>
 </table>
-<p>UniFFI async methods require registering the running event loop with <code>uniffi_set_event_loop</code> before calling any async API.</p>
+<p>Call <code>slim_bindings.uniffi_set_event_loop(asyncio.get_running_loop())</code> once at startup. It is required when serving SLIMRPC: the Python async handlers are invoked from Rust and fail with <code>RuntimeError: no running event loop</code> without it. Plain async calls work without it, but registering it is harmless.</p>
 <h3 id="session-configuration">Session Configuration</h3>
 <div class="highlight"><pre><span></span><code><span class="n">session_config</span> <span class="o">=</span> <span class="n">slim_bindings</span><span class="o">.</span><span class="n">SessionConfig</span><span class="p">(</span>
     <span class="n">session_type</span><span class="o">=</span><span class="n">slim_bindings</span><span class="o">.</span><span class="n">SessionType</span><span class="o">.</span><span class="n">POINT_TO_POINT</span><span class="p">,</span>
@@ -5597,7 +5619,32 @@
 
 <span class="n">session</span> <span class="o">=</span> <span class="k">await</span> <span class="n">app</span><span class="o">.</span><span class="n">create_session_and_wait_async</span><span class="p">(</span><span class="n">session_config</span><span class="p">,</span> <span class="n">remote_name</span><span class="p">)</span>
 </code></pre></div>
-<p><code>SessionConfig</code> and <code>MlsSettings</code> take keyword arguments only and define no defaults, so every field must be passed. <code>max_retries=None</code> and <code>interval=None</code> fall back to the SLIM defaults, and <code>mls_settings=None</code> disables MLS.</p>
+<p><code>SessionConfig</code> and <code>MlsSettings</code> take keyword arguments only and define no defaults, so every field must be passed. <code>max_retries=None</code> and <code>interval=None</code> give fire-and-forget delivery (no acknowledgements, no retransmission), and <code>mls_settings=None</code> disables MLS.</p>
+<h2 id="app-identity">App Identity</h2>
+<p>An app is created with one of three identities, described in <a href="../tutorials/tutorial-app/#other-app-identities">Creating an App</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Identity</th>
+<th>Call on <code>Service</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared secret (development only)</td>
+<td><code>create_app_with_secret(name, secret)</code></td>
+</tr>
+<tr>
+<td><code>did:key</code></td>
+<td><code>create_app_with_did_key_async(name, private_key_pem, trusted_keys, direction)</code></td>
+</tr>
+<tr>
+<td>Custom (<code>IdentityProvider</code> and <code>IdentityVerifier</code>)</td>
+<td><code>create_app_with_custom_identity_async(name, provider, verifier, direction)</code></td>
+</tr>
+</tbody>
+</table>
+<p>The did:key and custom calls also have blocking variants without <code>_async</code>, and <code>App</code> has matching constructors (<code>App.new_with_did_key_async</code>, <code>App.new_with_custom_identity_async</code>). For a custom identity, use the async calls after <code>uniffi_set_event_loop</code>: SLIM awaits the provider's and verifier's async methods on that loop. <code>did_key_of_private_key(private_key_pem)</code> returns an app's <code>did:key</code>, and <code>generate_signature_keys()</code> creates a key pair for a custom <code>IdentityProvider</code>.</p>
 <h2 id="transport-authentication">Transport Authentication</h2>
 <p>Separate from the app identity passed to <code>create_app_with_secret</code>, the gRPC connection to a SLIM node can carry its own credentials.</p>
 <h3 id="oidc-client-credentials">OIDC (client credentials)</h3>
@@ -5659,13 +5706,11 @@
 <span class="w">    </span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;oidc&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;issuer_url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://auth.example.com&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;client_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;my-client&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;audience&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slim&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;policy&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;cel&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;\&quot;admin\&quot; in claims.groups&quot;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>The schema matches the <a href="https://github.com/agntcy/slim/blob/slim-v2.0.0/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository.</p>
+<p>The format follows the <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository. The generated schema does not yet list the <code>oidc</code> auth type; its field names follow <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/client.rs"><code>crates/config/src/client.rs</code></a> and <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/auth/oidc.rs"><code>crates/config/src/auth/oidc.rs</code></a>.</p>
 <h2 id="slimrpc">SLIMRPC</h2>
 <p>The Python SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the <code>protoc-gen-slimrpc-python</code> plugin and add it to your <code>buf.gen.yaml</code> alongside the standard Python protobuf plugin. See the <a href="../slimrpc/compiler/">SLIMRPC Compiler</a> and the <a href="../tutorials/slimrpc/tutorial-serve/">Serving</a> and <a href="../tutorials/slimrpc/tutorial-client/">Client</a> tutorials.</p>
 <h2 id="examples">Examples</h2>
@@ -5679,11 +5724,11 @@
 </thead>
 <tbody>
 <tr>
-<td><code>examples/point_to_point</code></td>
+<td><code>examples/point_to_point.py</code></td>
 <td>1:1 messaging with request/reply</td>
 </tr>
 <tr>
-<td><code>examples/group</code></td>
+<td><code>examples/group.py</code></td>
 <td>Group sessions with moderator/participant roles</td>
 </tr>
 <tr>
@@ -5722,6 +5767,16 @@ task<span class="w"> </span>python:examples:rpc:client
 <td>Supported</td>
 </tr>
 <tr>
+<td>Linux (musl)</td>
+<td>x86_64</td>
+<td>Supported</td>
+</tr>
+<tr>
+<td>Linux (musl)</td>
+<td>aarch64</td>
+<td>Supported</td>
+</tr>
+<tr>
 <td>macOS</td>
 <td>x86_64</td>
 <td>Supported</td>
@@ -5734,6 +5789,11 @@ task<span class="w"> </span>python:examples:rpc:client
 <tr>
 <td>Windows</td>
 <td>x86_64</td>
+<td>Supported</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td>aarch64</td>
 <td>Supported</td>
 </tr>
 </tbody>

@@ -4001,6 +4001,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5258,6 +5269,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5512,7 +5534,7 @@
 <div class="admonition warning">
 <p class="admonition-title">JVM flags</p>
 <p>The bindings are compiled for Java 21 with preview features enabled (the Foreign Function &amp; Memory API is a preview API in Java 21), so code that uses them must be compiled with <code>--enable-preview</code> (javac rejects classes that use preview features otherwise) and run on JDK 21 started with <code>--enable-preview</code>. The examples also pass <code>--add-opens=java.base/java.lang=ALL-UNNAMED</code> and <code>--add-opens=java.base/java.lang.reflect=ALL-UNNAMED</code>.</p>
-<p>The native library is loaded with <code>System.loadLibrary("slim_bindings")</code>, which does not look inside the JAR. Extract the library for your platform and point the JVM at it, either with <code>-Djava.library.path=&lt;dir containing libslim_bindings&gt;</code> or with an absolute path via <code>-Duniffi.component.slim_bindings.libraryOverride=/path/to/libslim_bindings.dylib</code>.</p>
+<p>The native library is loaded with <code>System.loadLibrary("slim_bindings")</code>, which does not look inside the JAR. Extract the library for your platform and point the JVM at it, either with <code>-Djava.library.path=&lt;dir containing libslim_bindings&gt;</code> or with absolute paths via <code>-Duniffi.component.slim_bindings.libraryOverride=/path/to/libslim_bindings.dylib</code> and, if you use SLIMRPC, <code>-Duniffi.component.slim_rpc.libraryOverride=/path/to/libslim_bindings.dylib</code> (the same file).</p>
 <p>For example:</p>
 <div class="highlight"><pre><span></span><code>java<span class="w"> </span>--enable-preview<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--add-opens<span class="o">=</span>java.base/java.lang<span class="o">=</span>ALL-UNNAMED<span class="w"> </span><span class="se">\</span>
@@ -5530,13 +5552,14 @@
 <div class="highlight"><pre><span></span><code><span class="nt">&lt;dependency&gt;</span>
 <span class="w">  </span><span class="nt">&lt;groupId&gt;</span>io.agntcy.slim<span class="nt">&lt;/groupId&gt;</span>
 <span class="w">  </span><span class="nt">&lt;artifactId&gt;</span>slim-bindings-java<span class="nt">&lt;/artifactId&gt;</span>
-<span class="w">  </span><span class="nt">&lt;version&gt;</span>3.3.9<span class="nt">&lt;/version&gt;</span>
+<span class="w">  </span><span class="nt">&lt;version&gt;</span>3.5.0<span class="nt">&lt;/version&gt;</span>
 <span class="nt">&lt;/dependency&gt;</span>
 </code></pre></div>
 <p>Compile with preview features enabled:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">&lt;plugin&gt;</span>
 <span class="w">  </span><span class="nt">&lt;groupId&gt;</span>org.apache.maven.plugins<span class="nt">&lt;/groupId&gt;</span>
 <span class="w">  </span><span class="nt">&lt;artifactId&gt;</span>maven-compiler-plugin<span class="nt">&lt;/artifactId&gt;</span>
+<span class="w">  </span><span class="nt">&lt;version&gt;</span>3.11.0<span class="nt">&lt;/version&gt;</span>
 <span class="w">  </span><span class="nt">&lt;configuration&gt;</span>
 <span class="w">    </span><span class="nt">&lt;release&gt;</span>21<span class="nt">&lt;/release&gt;</span>
 <span class="w">    </span><span class="nt">&lt;compilerArgs&gt;</span>
@@ -5548,7 +5571,13 @@
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="n">dependencies</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;io.agntcy.slim:slim-bindings-java:3.3.9&quot;</span><span class="p">)</span>
+<span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;io.agntcy.slim:slim-bindings-java:3.5.0&quot;</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="n">java</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">toolchain</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="n">languageVersion</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">JavaLanguageVersion</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="m">21</span><span class="p">)</span>
+<span class="w">    </span><span class="p">}</span>
 <span class="p">}</span>
 
 <span class="n">tasks</span><span class="p">.</span><span class="na">withType</span><span class="o">&lt;</span><span class="n">JavaCompile</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
@@ -5634,6 +5663,31 @@
 <span class="n">Session</span><span class="w"> </span><span class="n">session</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="na">createSessionAndWait</span><span class="p">(</span><span class="n">sessionConfig</span><span class="p">,</span><span class="w"> </span><span class="n">remoteName</span><span class="p">);</span>
 </code></pre></div>
 <p>The constructor is positional and takes all five fields. <code>MlsSettings</code> takes the header-integrity validation percentage and an optional replay-protection cache size; passing <code>null</code> in its place disables MLS.</p>
+<h2 id="app-identity">App Identity</h2>
+<p>An app is created with one of three identities, described in <a href="../tutorials/tutorial-app/#other-app-identities">Creating an App</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Identity</th>
+<th>Call on <code>Service</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared secret (development only)</td>
+<td><code>createAppWithSecret(name, secret)</code></td>
+</tr>
+<tr>
+<td><code>did:key</code></td>
+<td><code>createAppWithDidKey(name, privateKeyPem, trustedKeys, direction)</code></td>
+</tr>
+<tr>
+<td>Custom (<code>IdentityProvider</code> and <code>IdentityVerifier</code>)</td>
+<td><code>createAppWithCustomIdentity(name, provider, verifier, direction)</code></td>
+</tr>
+</tbody>
+</table>
+<p>The did:key and custom calls also have <code>Async</code> variants that return a <code>CompletableFuture</code>, and <code>App</code> has matching static constructors (<code>App.newWithDidKey</code>, <code>App.newWithCustomIdentity</code>). <code>SlimBindings.didKeyOfPrivateKey(privateKeyPem)</code> returns an app's <code>did:key</code>, and <code>SlimBindings.generateSignatureKeys()</code> creates a key pair for a custom <code>IdentityProvider</code>.</p>
 <h2 id="transport-authentication">Transport Authentication</h2>
 <p>Separate from the app identity passed to <code>createAppWithSecret</code>, the gRPC connection to a SLIM node can carry its own credentials via <code>ClientConfig.setAuth</code>.</p>
 <h3 id="oidc-client-credentials">OIDC (client credentials)</h3>
@@ -5673,13 +5727,11 @@
 <span class="w">    </span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;oidc&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;issuer_url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://auth.example.com&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;client_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;my-client&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;audience&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slim&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;policy&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;cel&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;\&quot;admin\&quot; in claims.groups&quot;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>The schema matches the <a href="https://github.com/agntcy/slim/blob/slim-v2.0.0/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository.</p>
+<p>The format follows the <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository. The generated schema does not yet list the <code>oidc</code> auth type; its field names follow <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/client.rs"><code>crates/config/src/client.rs</code></a> and <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/auth/oidc.rs"><code>crates/config/src/auth/oidc.rs</code></a>.</p>
 <h2 id="slimrpc">SLIMRPC</h2>
 <p>The Java SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the <code>protoc-gen-slimrpc-java</code> plugin and add it to your <code>buf.gen.yaml</code> alongside the standard Java protobuf plugin. See the <a href="../slimrpc/compiler/">SLIMRPC Compiler</a> and the <a href="../tutorials/slimrpc/tutorial-serve/">Serving</a> and <a href="../tutorials/slimrpc/tutorial-client/">Client</a> tutorials.</p>
 <p>Generated code lives in the <code>io.agntcy.slim.bindings.slimrpc</code> package.</p>

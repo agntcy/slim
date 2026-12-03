@@ -4096,6 +4096,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5230,6 +5241,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5422,6 +5444,10 @@
 <td>Modern browsers with WebAssembly support</td>
 </tr>
 <tr>
+<td><strong>React Native</strong></td>
+<td>0.72 or later</td>
+</tr>
+<tr>
 <td><strong>Package</strong></td>
 <td><a href="https://www.npmjs.com/package/@agntcy/slim-bindings-react-native"><code>@agntcy/slim-bindings-react-native</code></a> on npm</td>
 </tr>
@@ -5514,8 +5540,8 @@
 </thead>
 <tbody>
 <tr>
-<td>Default export / <code>/web</code> entry</td>
-<td>Static entry point for initialisation and global service access</td>
+<td>Default export (native)</td>
+<td>Namespace with initialisation and global service access; on <code>/web</code> use <code>uniffiInitAsync()</code> and <code>new Service(id)</code></td>
 </tr>
 <tr>
 <td><code>App</code></td>
@@ -5554,7 +5580,32 @@
 
 <span class="kd">const</span><span class="w"> </span><span class="nx">session</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">createSessionAndWaitAsync</span><span class="p">(</span><span class="nx">sessionConfig</span><span class="p">,</span><span class="w"> </span><span class="nx">remoteName</span><span class="p">);</span>
 </code></pre></div>
-<p>Annotate the object as <code>SessionConfig</code> rather than typing it <code>any</code> — that is what catches an unknown field, which is otherwise accepted and silently ignored. <code>metadata</code> is required, <code>maxRetries</code> and <code>interval</code> fall back to the SLIM defaults, and omitting <code>mlsSettings</code> disables MLS.</p>
+<p>Annotate the object as <code>SessionConfig</code> rather than typing it <code>any</code> — that is what catches an unknown field, which is otherwise accepted and silently ignored. <code>metadata</code> is required, omitting <code>maxRetries</code> or <code>interval</code> gives fire-and-forget delivery (no acknowledgements, no retransmission), and omitting <code>mlsSettings</code> disables MLS.</p>
+<h2 id="app-identity">App Identity</h2>
+<p>An app is created with one of three identities, described in <a href="../tutorials/tutorial-app/#other-app-identities">Creating an App</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Identity</th>
+<th>Call on <code>Service</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared secret (development only)</td>
+<td><code>createAppWithSecret(name, secret)</code></td>
+</tr>
+<tr>
+<td><code>did:key</code></td>
+<td><code>createAppWithDidKeyAsync(name, privateKeyPem, trustedKeys, direction)</code></td>
+</tr>
+<tr>
+<td>Custom (<code>IdentityProvider</code> and <code>IdentityVerifier</code>)</td>
+<td><code>createAppWithCustomIdentityAsync(name, provider, verifier, direction)</code></td>
+</tr>
+</tbody>
+</table>
+<p>These are the native (iOS) calls; they match the <a href="../node/#app-identity">Node.js SDK</a>. <code>didKeyOfPrivateKey(privateKeyPem)</code> returns an app's <code>did:key</code>. A mobile app has no key files, so load the private key and the trust anchor from its secure storage.</p>
 <h2 id="transport-authentication">Transport Authentication</h2>
 <p>On the <strong>native (iOS)</strong> target, transport authentication via OIDC and other gRPC auth modes matches the Node.js SDK. See the <a href="../node/#transport-authentication">Node.js transport authentication section</a> for code snippets and the JSON config form.</p>
 <p>On the <strong>web/WebAssembly</strong> target, the browser build compiles out the gRPC configuration module (<code>ClientConfig</code>, <code>TlsClientConfig</code>, <code>ClientAuthenticationConfig</code>, and therefore OIDC). Browser apps authenticate with a shared-secret app identity (<code>createAppAsync</code> / <code>createAppWithDirectionAsync</code>), optionally passing a token to <code>connectAsync</code>; JWT and SPIRE identities are native-only.</p>

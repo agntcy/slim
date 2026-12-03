@@ -4299,6 +4299,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#other-app-identities" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other App Identities
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Other App Identities">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#didkey" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        did:key
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#custom-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Custom identity
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#step-2-subscribe-to-receive-messages" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5143,6 +5182,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#other-app-identities" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other App Identities
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Other App Identities">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#didkey" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        did:key
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#custom-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Custom identity
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#step-2-subscribe-to-receive-messages" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5438,9 +5516,186 @@
 </div>
 </div>
 </div>
+<h2 id="other-app-identities">Other App Identities</h2>
+<p>Every app that holds the shared secret can act as any other, so a shared secret suits development only. An app can instead have a <code>did:key</code> identity, or an identity you implement yourself. Either way you create the app with a different call, and the rest of the tutorials stay the same. See <a href="../../../../architecture/authentication/">Authentication</a> for how the methods compare.</p>
+<h3 id="didkey">did:key</h3>
+<p>The app's identity is the <a href="https://w3c-ccg.github.io/did-key-spec/"><code>did:key</code></a> of an Ed25519 key it holds. SLIM signs the tokens it sends with that key, and a receiver accepts them only if the key is in its <strong>trust anchor</strong>, a JWKS of the public keys of the apps it accepts. An app needs two inputs:</p>
+<ul>
+<li><strong>Its private key</strong>, an Ed25519 key as a PKCS#8 PEM document (<code>-----BEGIN PRIVATE KEY-----</code>).</li>
+<li><strong>Its trust anchor</strong>, a JWKS with one <code>OKP</code> <code>Ed25519</code> JWK per app it accepts. The trust anchor must list the app's own key too, because MLS verifies the app's own token against it.</li>
+</ul>
+<p>This script writes a private key for each app and one <code>trusted-keys.jwks</code> that lists them all, so the apps accept each other. Save it as <code>gen-keys.sh</code> and run <code>bash gen-keys.sh</code>. It needs OpenSSL 1.1.1 or later. The <code>openssl</code> that macOS ships is LibreSSL, which can't create Ed25519 keys, so on macOS install OpenSSL with <code>brew install openssl@3</code> and put <code>$(brew --prefix openssl@3)/bin</code> first on your <code>PATH</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="ch">#!/usr/bin/env bash</span>
+<span class="nb">set</span><span class="w"> </span>-euo<span class="w"> </span>pipefail
+
+mkdir<span class="w"> </span>-p<span class="w"> </span>keys
+<span class="nv">public_keys</span><span class="o">=</span><span class="s2">&quot;&quot;</span>
+<span class="k">for</span><span class="w"> </span>name<span class="w"> </span><span class="k">in</span><span class="w"> </span>alice<span class="w"> </span>bob<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span>openssl<span class="w"> </span>genpkey<span class="w"> </span>-algorithm<span class="w"> </span>ed25519<span class="w"> </span>-out<span class="w"> </span><span class="s2">&quot;keys/</span><span class="nv">$name</span><span class="s2">.pem&quot;</span>
+<span class="w">  </span><span class="c1"># The public key is the last 32 bytes of its DER encoding, as base64url without padding</span>
+<span class="w">  </span><span class="nv">x</span><span class="o">=</span><span class="k">$(</span>openssl<span class="w"> </span>pkey<span class="w"> </span>-in<span class="w"> </span><span class="s2">&quot;keys/</span><span class="nv">$name</span><span class="s2">.pem&quot;</span><span class="w"> </span>-pubout<span class="w"> </span>-outform<span class="w"> </span>DER<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-c<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span><span class="s1">&#39;+/&#39;</span><span class="w"> </span><span class="s1">&#39;-_&#39;</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;=\n&#39;</span><span class="k">)</span>
+<span class="w">  </span><span class="nv">public_keys</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">public_keys</span><span class="p">:+</span><span class="nv">$public_keys</span><span class="p">,</span><span class="si">}</span><span class="s2">{\&quot;kty\&quot;:\&quot;OKP\&quot;,\&quot;crv\&quot;:\&quot;Ed25519\&quot;,\&quot;alg\&quot;:\&quot;EdDSA\&quot;,\&quot;use\&quot;:\&quot;sig\&quot;,\&quot;x\&quot;:\&quot;</span><span class="nv">$x</span><span class="s2">\&quot;}&quot;</span>
+<span class="k">done</span>
+<span class="nb">printf</span><span class="w"> </span><span class="s1">&#39;{&quot;keys&quot;:[%s]}\n&#39;</span><span class="w"> </span><span class="s2">&quot;</span><span class="nv">$public_keys</span><span class="s2">&quot;</span><span class="w"> </span>&gt;<span class="w"> </span>keys/trusted-keys.jwks
+</code></pre></div>
+<p>Then create the app from its key and the trust anchor. <code>did_key_of_private_key</code> (each language spells it in its own style) returns the <code>did:key</code> that other apps verify this app as.</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="2:8"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><input id="__tabbed_2_3" name="__tabbed_2" type="radio" /><input id="__tabbed_2_4" name="__tabbed_2" type="radio" /><input id="__tabbed_2_5" name="__tabbed_2" type="radio" /><input id="__tabbed_2_6" name="__tabbed_2" type="radio" /><input id="__tabbed_2_7" name="__tabbed_2" type="radio" /><input id="__tabbed_2_8" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">Rust</label><label for="__tabbed_2_2">Python</label><label for="__tabbed_2_3">Go</label><label for="__tabbed_2_4">Java</label><label for="__tabbed_2_5">Kotlin</label><label for="__tabbed_2_6">Node.js</label><label for="__tabbed_2_7">.NET</label><label for="__tabbed_2_8">React Native</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">slim_datapath</span><span class="p">::</span><span class="n">api</span><span class="p">::</span><span class="n">ProtoName</span><span class="p">;</span>
+
+<span class="kd">let</span><span class="w"> </span><span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ProtoName</span><span class="p">::</span><span class="n">from_strings</span><span class="p">([</span><span class="s">&quot;myorg&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;alice&quot;</span><span class="p">]);</span>
+<span class="kd">let</span><span class="w"> </span><span class="n">private_key_pem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">fs</span><span class="p">::</span><span class="n">read_to_string</span><span class="p">(</span><span class="s">&quot;keys/alice.pem&quot;</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+<span class="kd">let</span><span class="w"> </span><span class="n">trusted_keys</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">fs</span><span class="p">::</span><span class="n">read_to_string</span><span class="p">(</span><span class="s">&quot;keys/trusted-keys.jwks&quot;</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+
+<span class="c1">// The did:key verifier uses rustls: install its crypto provider once per process</span>
+<span class="n">slim_config</span><span class="p">::</span><span class="n">tls</span><span class="p">::</span><span class="n">provider</span><span class="p">::</span><span class="n">initialize_crypto_provider</span><span class="p">();</span>
+
+<span class="kd">let</span><span class="w"> </span><span class="p">(</span><span class="n">app</span><span class="p">,</span><span class="w"> </span><span class="n">_rx</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">service</span>
+<span class="w">    </span><span class="p">.</span><span class="n">create_app_with_did_key</span><span class="p">(</span><span class="o">&amp;</span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">private_key_pem</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">trusted_keys</span><span class="p">)</span>
+<span class="w">    </span><span class="p">.</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<span class="fm">println!</span><span class="p">(</span><span class="s">&quot;App created&quot;</span><span class="p">);</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">slim_bindings</span>
+
+<span class="n">local_name</span> <span class="o">=</span> <span class="n">slim_bindings</span><span class="o">.</span><span class="n">Name</span><span class="p">(</span><span class="s2">&quot;myorg&quot;</span><span class="p">,</span> <span class="s2">&quot;default&quot;</span><span class="p">,</span> <span class="s2">&quot;alice&quot;</span><span class="p">)</span>
+<span class="n">private_key_pem</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="s2">&quot;keys/alice.pem&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">read_text</span><span class="p">()</span>
+<span class="n">trusted_keys</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="s2">&quot;keys/trusted-keys.jwks&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">read_text</span><span class="p">()</span>
+
+<span class="n">local_app</span> <span class="o">=</span> <span class="k">await</span> <span class="n">service</span><span class="o">.</span><span class="n">create_app_with_did_key_async</span><span class="p">(</span>
+    <span class="n">local_name</span><span class="p">,</span> <span class="n">private_key_pem</span><span class="p">,</span> <span class="n">trusted_keys</span><span class="p">,</span> <span class="n">slim_bindings</span><span class="o">.</span><span class="n">Direction</span><span class="o">.</span><span class="n">BIDIRECTIONAL</span>
+<span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;App created as </span><span class="si">{</span><span class="n">slim_bindings</span><span class="o">.</span><span class="n">did_key_of_private_key</span><span class="p">(</span><span class="n">private_key_pem</span><span class="p">)</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span class="nx">appName</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">slim</span><span class="p">.</span><span class="nx">NameFromString</span><span class="p">(</span><span class="s">&quot;myorg/default/alice&quot;</span><span class="p">)</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+<span class="nx">privateKeyPem</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">os</span><span class="p">.</span><span class="nx">ReadFile</span><span class="p">(</span><span class="s">&quot;keys/alice.pem&quot;</span><span class="p">)</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+<span class="nx">trustedKeys</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">os</span><span class="p">.</span><span class="nx">ReadFile</span><span class="p">(</span><span class="s">&quot;keys/trusted-keys.jwks&quot;</span><span class="p">)</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="nx">app</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">slim</span><span class="p">.</span><span class="nx">GetGlobalService</span><span class="p">().</span><span class="nx">CreateAppWithDidKey</span><span class="p">(</span>
+<span class="w">    </span><span class="nx">appName</span><span class="p">,</span><span class="w"> </span><span class="nb">string</span><span class="p">(</span><span class="nx">privateKeyPem</span><span class="p">),</span><span class="w"> </span><span class="nb">string</span><span class="p">(</span><span class="nx">trustedKeys</span><span class="p">),</span><span class="w"> </span><span class="nx">slim</span><span class="p">.</span><span class="nx">DirectionBidirectional</span><span class="p">)</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+<span class="k">defer</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">Destroy</span><span class="p">()</span>
+
+<span class="nx">did</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">slim</span><span class="p">.</span><span class="nx">DidKeyOfPrivateKey</span><span class="p">(</span><span class="nb">string</span><span class="p">(</span><span class="nx">privateKeyPem</span><span class="p">))</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+<span class="nx">fmt</span><span class="p">.</span><span class="nx">Printf</span><span class="p">(</span><span class="s">&quot;App created as %s\n&quot;</span><span class="p">,</span><span class="w"> </span><span class="nx">did</span><span class="p">)</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">java.nio.file.Files</span><span class="p">;</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">java.nio.file.Path</span><span class="p">;</span>
+
+<span class="n">Name</span><span class="w"> </span><span class="n">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Name</span><span class="p">.</span><span class="na">fromString</span><span class="p">(</span><span class="s">&quot;myorg/default/alice&quot;</span><span class="p">);</span>
+<span class="n">String</span><span class="w"> </span><span class="n">privateKeyPem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Files</span><span class="p">.</span><span class="na">readString</span><span class="p">(</span><span class="n">Path</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">&quot;keys/alice.pem&quot;</span><span class="p">));</span>
+<span class="n">String</span><span class="w"> </span><span class="n">trustedKeys</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Files</span><span class="p">.</span><span class="na">readString</span><span class="p">(</span><span class="n">Path</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">&quot;keys/trusted-keys.jwks&quot;</span><span class="p">));</span>
+
+<span class="n">App</span><span class="w"> </span><span class="n">app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">service</span><span class="p">.</span><span class="na">createAppWithDidKey</span><span class="p">(</span><span class="n">localName</span><span class="p">,</span><span class="w"> </span><span class="n">privateKeyPem</span><span class="p">,</span><span class="w"> </span><span class="n">trustedKeys</span><span class="p">,</span><span class="w"> </span><span class="n">Direction</span><span class="p">.</span><span class="na">BIDIRECTIONAL</span><span class="p">);</span>
+<span class="n">System</span><span class="p">.</span><span class="na">out</span><span class="p">.</span><span class="na">println</span><span class="p">(</span><span class="s">&quot;App created as &quot;</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">SlimBindings</span><span class="p">.</span><span class="na">didKeyOfPrivateKey</span><span class="p">(</span><span class="n">privateKeyPem</span><span class="p">));</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span class="k">import</span><span class="w"> </span><span class="nn">java.io.File</span>
+
+<span class="kd">val</span><span class="w"> </span><span class="nv">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Name</span><span class="p">.</span><span class="na">fromString</span><span class="p">(</span><span class="s">&quot;myorg/default/alice&quot;</span><span class="p">)</span>
+<span class="kd">val</span><span class="w"> </span><span class="nv">privateKeyPem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">File</span><span class="p">(</span><span class="s">&quot;keys/alice.pem&quot;</span><span class="p">).</span><span class="na">readText</span><span class="p">()</span>
+<span class="kd">val</span><span class="w"> </span><span class="nv">trustedKeys</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">File</span><span class="p">(</span><span class="s">&quot;keys/trusted-keys.jwks&quot;</span><span class="p">).</span><span class="na">readText</span><span class="p">()</span>
+
+<span class="c1">// Inside a coroutine; outside one, use the blocking createAppWithDidKey</span>
+<span class="kd">val</span><span class="w"> </span><span class="nv">localApp</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">service</span><span class="p">.</span><span class="na">createAppWithDidKeyAsync</span><span class="p">(</span><span class="n">localName</span><span class="p">,</span><span class="w"> </span><span class="n">privateKeyPem</span><span class="p">,</span><span class="w"> </span><span class="n">trustedKeys</span><span class="p">,</span><span class="w"> </span><span class="n">Direction</span><span class="p">.</span><span class="na">BIDIRECTIONAL</span><span class="p">)</span>
+<span class="n">println</span><span class="p">(</span><span class="s">&quot;App created as </span><span class="si">${</span><span class="n">didKeyOfPrivateKey</span><span class="p">(</span><span class="n">privateKeyPem</span><span class="p">)</span><span class="si">}</span><span class="s">&quot;</span><span class="p">)</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">readFileSync</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">&quot;node:fs&quot;</span><span class="p">;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">Name</span><span class="p">(</span><span class="s2">&quot;myorg&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;alice&quot;</span><span class="p">);</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">privateKeyPem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">readFileSync</span><span class="p">(</span><span class="s2">&quot;keys/alice.pem&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;utf8&quot;</span><span class="p">);</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">trustedKeys</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">readFileSync</span><span class="p">(</span><span class="s2">&quot;keys/trusted-keys.jwks&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;utf8&quot;</span><span class="p">);</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">createAppWithDidKeyAsync</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="nx">privateKeyPem</span><span class="p">,</span><span class="w"> </span><span class="nx">trustedKeys</span><span class="p">,</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">Direction</span><span class="p">.</span><span class="nx">Bidirectional</span><span class="p">);</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="sb">`App created as </span><span class="si">${</span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">didKeyOfPrivateKey</span><span class="p">(</span><span class="nx">privateKeyPem</span><span class="p">)</span><span class="si">}</span><span class="sb">`</span><span class="p">);</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span class="k">using</span><span class="w"> </span><span class="nn">var</span><span class="w"> </span><span class="n">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">SlimName</span><span class="p">.</span><span class="n">Parse</span><span class="p">(</span><span class="s">&quot;myorg/default/alice&quot;</span><span class="p">);</span>
+<span class="kt">var</span><span class="w"> </span><span class="n">privateKeyPem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">File</span><span class="p">.</span><span class="n">ReadAllText</span><span class="p">(</span><span class="s">&quot;keys/alice.pem&quot;</span><span class="p">);</span>
+<span class="kt">var</span><span class="w"> </span><span class="n">trustedKeys</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">File</span><span class="p">.</span><span class="n">ReadAllText</span><span class="p">(</span><span class="s">&quot;keys/trusted-keys.jwks&quot;</span><span class="p">);</span>
+
+<span class="kt">var</span><span class="w"> </span><span class="n">app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="n">service</span><span class="p">.</span><span class="n">CreateAppWithDidKeyAsync</span><span class="p">(</span><span class="n">localName</span><span class="p">,</span><span class="w"> </span><span class="n">privateKeyPem</span><span class="p">,</span><span class="w"> </span><span class="n">trustedKeys</span><span class="p">);</span>
+<span class="n">Console</span><span class="p">.</span><span class="n">WriteLine</span><span class="p">(</span><span class="s">$&quot;App created as {Slim.DidKeyOfPrivateKey(privateKeyPem)}&quot;</span><span class="p">);</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span class="c1">// A mobile app has no key files: load the PEM and the JWKS from its secure storage</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">Name</span><span class="p">(</span><span class="s2">&quot;myorg&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;alice&quot;</span><span class="p">);</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">createAppWithDidKeyAsync</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="nx">privateKeyPem</span><span class="p">,</span><span class="w"> </span><span class="nx">trustedKeys</span><span class="p">,</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">Direction</span><span class="p">.</span><span class="nx">Bidirectional</span><span class="p">);</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="sb">`App created as </span><span class="si">${</span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">didKeyOfPrivateKey</span><span class="p">(</span><span class="nx">privateKeyPem</span><span class="p">)</span><span class="si">}</span><span class="sb">`</span><span class="p">);</span>
+</code></pre></div>
+</div>
+</div>
+</div>
+<p>Every app that talks to this one, including every member of a group session it joins, needs this app's public key in its own trust anchor. A peer whose key is missing can't start a session with it.</p>
+<h3 id="custom-identity">Custom identity</h3>
+<p>To use another identity scheme, such as X.509 certificates or tokens from your own identity service, implement two interfaces and pass instances of them to <code>create_app_with_custom_identity</code> (<code>createAppWithCustomIdentity</code>, <code>CreateAppWithCustomIdentity</code>), or to its <code>_async</code> / <code>Async</code> variant:</p>
+<ul>
+<li><strong><code>IdentityProvider</code></strong> proves who this app is. It returns the app's token (<code>get_token</code>) and the subject the token carries (<code>get_id</code>). It also holds the key pair SLIM signs session control messages with (<code>get_signature_keys</code>, <code>set_signature_keys</code>), and it can export and restore that identity for <a href="../tutorial-persistence/">persistence</a> (<code>export_identity</code>, <code>restore_identity</code>).</li>
+<li><strong><code>IdentityVerifier</code></strong> checks who a peer is. It verifies a peer's token (<code>verify</code>) and returns the token's claims, its subject and the public key the peer signs with (<code>get_claims</code>, <code>get_subject</code>, <code>get_public_key</code>). With MLS, it also checks that the token is bound to the peer's key (<code>verify_key_binding</code>).</li>
+</ul>
+<p>Both interfaces also have an async <code>initialize</code>, which SLIM awaits once while the app is created. In Python, register the event loop with <code>uniffi_set_event_loop</code> and use the async create call, because SLIM calls the async methods from its own threads. The key pairs are raw bytes, not PEM or DER; the doc comment on <code>SignatureKeys</code> describes their format, and <code>generate_signature_keys</code> creates a pair for a provider that has none.</p>
+<p>The slim-bindings repository has a complete example in several languages. Each one uses X.509 certificates issued by a CA as the identity:</p>
+<table>
+<thead>
+<tr>
+<th>Language</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python</td>
+<td><a href="https://github.com/agntcy/slim-bindings/blob/main/python/examples/custom_identity.py"><code>python/examples/custom_identity.py</code></a></td>
+</tr>
+<tr>
+<td>Go</td>
+<td><a href="https://github.com/agntcy/slim-bindings/blob/main/go/examples/custom_identity/main.go"><code>go/examples/custom_identity/main.go</code></a></td>
+</tr>
+<tr>
+<td>Node.js</td>
+<td><a href="https://github.com/agntcy/slim-bindings/blob/main/node/examples/custom-identity.ts"><code>node/examples/custom-identity.ts</code></a></td>
+</tr>
+<tr>
+<td>.NET</td>
+<td><a href="https://github.com/agntcy/slim-bindings/blob/main/dotnet/Slim.Examples.CustomIdentity/Program.cs"><code>dotnet/Slim.Examples.CustomIdentity/Program.cs</code></a></td>
+</tr>
+</tbody>
+</table>
+<p>Java, Kotlin and React Native have the same two interfaces and the same create calls. In .NET, custom identity is not in the <code>SlimService</code> wrapper yet: use <code>App.NewWithCustomIdentityAsync</code> from the generated <code>uniffi.slim_bindings</code> namespace, as the example does. In Rust, <code>create_app</code> already takes any provider and verifier.</p>
 <h2 id="step-2-subscribe-to-receive-messages">Step 2: Subscribe to Receive Messages</h2>
 <p>Subscribing tells the SLIM node to route inbound messages for this name to your application. Pass the <code>conn_id</code> returned by <code>connect_async</code> in the previous tutorial.</p>
-<div class="tabbed-set tabbed-alternate" data-tabs="2:8"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><input id="__tabbed_2_3" name="__tabbed_2" type="radio" /><input id="__tabbed_2_4" name="__tabbed_2" type="radio" /><input id="__tabbed_2_5" name="__tabbed_2" type="radio" /><input id="__tabbed_2_6" name="__tabbed_2" type="radio" /><input id="__tabbed_2_7" name="__tabbed_2" type="radio" /><input id="__tabbed_2_8" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">Rust</label><label for="__tabbed_2_2">Python</label><label for="__tabbed_2_3">Go</label><label for="__tabbed_2_4">Java</label><label for="__tabbed_2_5">Kotlin</label><label for="__tabbed_2_6">Node.js</label><label for="__tabbed_2_7">.NET</label><label for="__tabbed_2_8">React Native</label></div>
+<div class="tabbed-set tabbed-alternate" data-tabs="3:8"><input checked="checked" id="__tabbed_3_1" name="__tabbed_3" type="radio" /><input id="__tabbed_3_2" name="__tabbed_3" type="radio" /><input id="__tabbed_3_3" name="__tabbed_3" type="radio" /><input id="__tabbed_3_4" name="__tabbed_3" type="radio" /><input id="__tabbed_3_5" name="__tabbed_3" type="radio" /><input id="__tabbed_3_6" name="__tabbed_3" type="radio" /><input id="__tabbed_3_7" name="__tabbed_3" type="radio" /><input id="__tabbed_3_8" name="__tabbed_3" type="radio" /><div class="tabbed-labels"><label for="__tabbed_3_1">Rust</label><label for="__tabbed_3_2">Python</label><label for="__tabbed_3_3">Go</label><label for="__tabbed_3_4">Java</label><label for="__tabbed_3_5">Kotlin</label><label for="__tabbed_3_6">Node.js</label><label for="__tabbed_3_7">.NET</label><label for="__tabbed_3_8">React Native</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="c1">// Subscribe — the SLIM node will now deliver messages for name to this app</span>
@@ -5480,7 +5735,7 @@
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="c1">// Subscribe — the SLIM node will now deliver messages for localName to this app</span>
-<span class="k">await</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">subscribeAsync</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="nb">BigInt</span><span class="p">(</span><span class="nx">connId</span><span class="p">));</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">subscribeAsync</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="nx">connId</span><span class="p">);</span>
 
 <span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="sb">`Subscribed as: </span><span class="si">${</span><span class="nx">localName</span><span class="si">}</span><span class="sb">`</span><span class="p">);</span>
 </code></pre></div>
@@ -5511,7 +5766,7 @@ those cases, add an explicit route before creating the session. An explicit
 use the same Edge connection.</p>
 <p>Use <code>set_route</code> when this application needs a specific uplink for this remote
 name, or when running with multiple Edge connections:</p>
-<div class="tabbed-set tabbed-alternate" data-tabs="3:8"><input checked="checked" id="__tabbed_3_1" name="__tabbed_3" type="radio" /><input id="__tabbed_3_2" name="__tabbed_3" type="radio" /><input id="__tabbed_3_3" name="__tabbed_3" type="radio" /><input id="__tabbed_3_4" name="__tabbed_3" type="radio" /><input id="__tabbed_3_5" name="__tabbed_3" type="radio" /><input id="__tabbed_3_6" name="__tabbed_3" type="radio" /><input id="__tabbed_3_7" name="__tabbed_3" type="radio" /><input id="__tabbed_3_8" name="__tabbed_3" type="radio" /><div class="tabbed-labels"><label for="__tabbed_3_1">Rust</label><label for="__tabbed_3_2">Python</label><label for="__tabbed_3_3">Go</label><label for="__tabbed_3_4">Java</label><label for="__tabbed_3_5">Kotlin</label><label for="__tabbed_3_6">Node.js</label><label for="__tabbed_3_7">.NET</label><label for="__tabbed_3_8">React Native</label></div>
+<div class="tabbed-set tabbed-alternate" data-tabs="4:8"><input checked="checked" id="__tabbed_4_1" name="__tabbed_4" type="radio" /><input id="__tabbed_4_2" name="__tabbed_4" type="radio" /><input id="__tabbed_4_3" name="__tabbed_4" type="radio" /><input id="__tabbed_4_4" name="__tabbed_4" type="radio" /><input id="__tabbed_4_5" name="__tabbed_4" type="radio" /><input id="__tabbed_4_6" name="__tabbed_4" type="radio" /><input id="__tabbed_4_7" name="__tabbed_4" type="radio" /><input id="__tabbed_4_8" name="__tabbed_4" type="radio" /><div class="tabbed-labels"><label for="__tabbed_4_1">Rust</label><label for="__tabbed_4_2">Python</label><label for="__tabbed_4_3">Go</label><label for="__tabbed_4_4">Java</label><label for="__tabbed_4_5">Kotlin</label><label for="__tabbed_4_6">Node.js</label><label for="__tabbed_4_7">.NET</label><label for="__tabbed_4_8">React Native</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="c1">// Tell the local SLIM node how to reach the remote service</span>
@@ -5571,7 +5826,7 @@ name, or when running with multiple Edge connections:</p>
 </div>
 </div>
 <h2 id="putting-it-together">Putting It Together</h2>
-<div class="tabbed-set tabbed-alternate" data-tabs="4:8"><input checked="checked" id="__tabbed_4_1" name="__tabbed_4" type="radio" /><input id="__tabbed_4_2" name="__tabbed_4" type="radio" /><input id="__tabbed_4_3" name="__tabbed_4" type="radio" /><input id="__tabbed_4_4" name="__tabbed_4" type="radio" /><input id="__tabbed_4_5" name="__tabbed_4" type="radio" /><input id="__tabbed_4_6" name="__tabbed_4" type="radio" /><input id="__tabbed_4_7" name="__tabbed_4" type="radio" /><input id="__tabbed_4_8" name="__tabbed_4" type="radio" /><div class="tabbed-labels"><label for="__tabbed_4_1">Rust</label><label for="__tabbed_4_2">Python</label><label for="__tabbed_4_3">Go</label><label for="__tabbed_4_4">Java</label><label for="__tabbed_4_5">Kotlin</label><label for="__tabbed_4_6">Node.js</label><label for="__tabbed_4_7">.NET</label><label for="__tabbed_4_8">React Native</label></div>
+<div class="tabbed-set tabbed-alternate" data-tabs="5:8"><input checked="checked" id="__tabbed_5_1" name="__tabbed_5" type="radio" /><input id="__tabbed_5_2" name="__tabbed_5" type="radio" /><input id="__tabbed_5_3" name="__tabbed_5" type="radio" /><input id="__tabbed_5_4" name="__tabbed_5" type="radio" /><input id="__tabbed_5_5" name="__tabbed_5" type="radio" /><input id="__tabbed_5_6" name="__tabbed_5" type="radio" /><input id="__tabbed_5_7" name="__tabbed_5" type="radio" /><input id="__tabbed_5_8" name="__tabbed_5" type="radio" /><div class="tabbed-labels"><label for="__tabbed_5_1">Rust</label><label for="__tabbed_5_2">Python</label><label for="__tabbed_5_3">Go</label><label for="__tabbed_5_4">Java</label><label for="__tabbed_5_5">Kotlin</label><label for="__tabbed_5_6">Node.js</label><label for="__tabbed_5_7">.NET</label><label for="__tabbed_5_8">React Native</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">slim_auth</span><span class="p">::</span><span class="n">shared_secret</span><span class="p">::</span><span class="n">SharedSecret</span><span class="p">;</span>
@@ -5717,7 +5972,7 @@ name, or when running with multiple Edge connections:</p>
 
 <span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">Name</span><span class="p">(</span><span class="s2">&quot;myorg&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;my-service&quot;</span><span class="p">);</span>
 <span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">createAppWithSecret</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;change-me-before-going-to-production&quot;</span><span class="p">);</span>
-<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">subscribeAsync</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="nb">BigInt</span><span class="p">(</span><span class="nx">connId</span><span class="p">));</span>
+<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nx">app</span><span class="p">.</span><span class="nx">subscribeAsync</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="nx">connId</span><span class="p">);</span>
 
 <span class="w">    </span><span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="sb">`App ready: </span><span class="si">${</span><span class="nx">localName</span><span class="si">}</span><span class="sb">, id=</span><span class="si">${</span><span class="nx">app</span><span class="p">.</span><span class="nx">id</span><span class="p">()</span><span class="si">}</span><span class="sb">`</span><span class="p">);</span>
 <span class="w">    </span><span class="c1">// app and connId are passed to create_session in the next tutorial</span>
@@ -5750,7 +6005,7 @@ name, or when running with multiple Edge connections:</p>
 <span class="kd">const</span><span class="w"> </span><span class="nx">service</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">getGlobalService</span><span class="p">();</span>
 
 <span class="kd">const</span><span class="w"> </span><span class="nx">config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">newInsecureClientConfig</span><span class="p">(</span><span class="s2">&quot;http://192.168.1.x:46357&quot;</span><span class="p">);</span>
-<span class="kd">const</span><span class="w"> </span><span class="nx">connId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">connect</span><span class="p">(</span><span class="nx">config</span><span class="p">);</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">connId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">connectAsync</span><span class="p">(</span><span class="nx">config</span><span class="p">);</span>
 
 <span class="kd">const</span><span class="w"> </span><span class="nx">localName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">slimBindings</span><span class="p">.</span><span class="nx">Name</span><span class="p">(</span><span class="s2">&quot;myorg&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;my-service&quot;</span><span class="p">);</span>
 <span class="kd">const</span><span class="w"> </span><span class="nx">app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">service</span><span class="p">.</span><span class="nx">createAppWithSecret</span><span class="p">(</span><span class="nx">localName</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;change-me-before-going-to-production&quot;</span><span class="p">);</span>
