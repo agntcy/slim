@@ -15,12 +15,9 @@
       "description": "Backoff retry configuration.",
       "$ref": "#/$defs/BackoffConfig",
       "default": {
-        "base": 100,
-        "factor": 1,
-        "jitter": true,
+        "interval": "2s",
         "max_attempts": 18446744073709551615,
-        "max_delay": "1s",
-        "type": "exponential"
+        "type": "fixed_interval"
       }
     },
     "buffer_size": {
@@ -48,6 +45,11 @@
       "type": "string",
       "default": "0y"
     },
+    "connection_type": {
+      "description": "The type of connection this client establishes.\nDefaults to `edge`. Set to `peer` for intra-deployment peer connections,\nor `remote` for control-plane-managed inter-deployment links.",
+      "$ref": "#/$defs/ConnType",
+      "default": "edge"
+    },
     "endpoint": {
       "description": "The target the client will connect to.\n\nThe transport protocol is inferred from the endpoint scheme:\n* `ws://`, `wss://`  → WebSocket (TLS when `wss`)\n* `http://`, `https://`, `unix://`, bare `host:port` → gRPC",
       "type": "string"
@@ -74,7 +76,7 @@
     "link_id": {
       "description": "Link identifier for this connection, used during link negotiation.\nDefaults to a randomly generated UUID v4.",
       "type": "string",
-      "default": "5809da77-44e1-4b56-b221-de07c3b641e9"
+      "default": "6a5dcc22-0592-4ece-9309-98c33dd15716"
     },
     "metadata": {
       "description": "Arbitrary user-provided metadata.",
@@ -129,12 +131,22 @@
       "type": "string",
       "default": "0y"
     },
+    "require_header_mac": {
+      "description": "Flag to enforce header integrity validation",
+      "type": "boolean",
+      "default": true
+    },
     "server_name": {
       "description": "Optional TLS SNI server name override. If set, this value is used for TLS\nserver name verification (SNI) instead of the host extracted from endpoint/origin.",
       "type": [
         "string",
         "null"
       ]
+    },
+    "tcp_nodelay": {
+      "description": "Set TCP_NODELAY on the connection, disabling Nagle's algorithm.\nBy default it is `true`.",
+      "type": "boolean",
+      "default": true
     },
     "tls": {
       "description": "TLS client configuration.",
@@ -177,7 +189,7 @@
       ]
     },
     "AuthenticationConfig": {
-      "description": "Enum holding one configuration for the client.",
+      "description": "Enum holding one authentication configuration for the client.",
       "oneOf": [
         {
           "description": "Basic authentication configuration.",
@@ -222,6 +234,20 @@
           ]
         },
         {
+          "description": "OIDC client-credentials or refresh-token flow.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "oidc"
+            }
+          },
+          "$ref": "#/$defs/Config4",
+          "required": [
+            "type"
+          ]
+        },
+        {
           "description": "SPIRE/SPIFFE authentication configuration.",
           "type": "object",
           "properties": {
@@ -251,7 +277,7 @@
       ]
     },
     "BackoffConfig": {
-      "description": "Enum holding one configuration for the client.",
+      "description": "Enum holding one backoff configuration for the client.",
       "oneOf": [
         {
           "type": "object",
@@ -261,7 +287,7 @@
               "const": "exponential"
             }
           },
-          "$ref": "#/$defs/Config4",
+          "$ref": "#/$defs/Config5",
           "required": [
             "type"
           ]
@@ -275,7 +301,7 @@
               "const": "fixed_interval"
             }
           },
-          "$ref": "#/$defs/Config5",
+          "$ref": "#/$defs/Config6",
           "required": [
             "type"
           ]
@@ -469,8 +495,7 @@
       "properties": {
         "allow_any_issuer": {
           "description": "For `autoresolve` without `claims.issuer`: fetch keys from whichever issuer a\ntoken names, before the token is verified. Any sender can then make the node\nsend a request to a URL of its choosing. Defaults to `false`, in which case a\nverifier with `autoresolve` and no issuer is an error.",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "claims": {
           "description": "Claims",
@@ -490,6 +515,28 @@
         "key": {
           "description": "One of: `encoding`, `decoding`, or `autoresolve`\nEncoding key is used for signing JWTs (client-side).\nDecoding key is used for verifying JWTs (server-side).\nAutoresolve fetches the keys of the issuer (`claims.issuer`) from its JWKS\nendpoint, and needs that issuer to be set unless `allow_any_issuer` is.",
           "$ref": "#/$defs/JwtKey"
+        },
+        "policy": {
+          "description": "Optional policy evaluated against JWT claims on every authenticated request.\nAbsent means all authenticated requests are allowed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "subject_binding": {
+          "description": "For a decoding key that is a list of peer keys (a JWKS where each key is\none peer's): whether a token's `sub` must be the `kid`, or the `did:key`,\nof the key that signed it. `off`, `warn` or `enforce`; absent means not\nchecked, as for an identity provider's keys.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityBinding"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -497,6 +544,94 @@
       ]
     },
     "Config4": {
+      "description": "Unified OIDC Configuration that can act as both provider and verifier",
+      "type": "object",
+      "properties": {
+        "access_token_file": {
+          "description": "Path to a file caching the current access token (provider only).\n\nOptional companion to `refresh_token_file`.  A still-valid token found here\nseeds the provider's cache, sparing short-lived processes a token-endpoint\nround-trip — and a refresh-token rotation — on every invocation.  Refreshed\ntokens are written back (mode 0600).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "audience": {
+          "description": "Expected audience for JWT tokens (required for verifier functionality)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claim_cache_ttl": {
+          "description": "Cache TTL for merged JWT+userinfo claims (verifier only).\nWhen set, claims are cached per token for this duration (e.g. \"5m\", \"300s\").\nAbsent means no caching — userinfo is fetched on every request.",
+          "type": "string"
+        },
+        "client_id": {
+          "description": "OAuth2 client ID (required for provider functionality)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_secret": {
+          "description": "OAuth2 client secret (required for provider functionality)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issuer_url": {
+          "description": "OIDC issuer URL (e.g., https://auth.example.com)",
+          "type": "string"
+        },
+        "jwks_ttl": {
+          "description": "JWKS cache TTL (default: 1 hour, verifier only)",
+          "type": "string",
+          "default": "1h"
+        },
+        "policy": {
+          "description": "Rego policy evaluated against JWT claims on every request.\nInput shape: `{ \"claims\": { <all JWT payload fields> } }`.\nMust define `package slim.auth` with `default allow = false`.\nAbsent means all authenticated requests are allowed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refresh_token": {
+          "description": "Refresh token obtained from `slimctl login` (provider only).\nWhen set, uses the OAuth2 refresh-token grant instead of client credentials.\nOnly one of `client_secret` or `refresh_token` may be set.\n\nPrefer `refresh_token_file` for anything long-lived: an inline token (or one\nsubstituted in via `${file:...}`) cannot be written back, so a rotating IdP\ninvalidates it after the first exchange.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refresh_token_file": {
+          "description": "Path to a file holding the refresh token (provider only).\n\nUnlike `refresh_token`, this is a *read-write* binding: the token is read\nfrom the file, and when the IdP rotates it the new value is written back\nto the same path (mode 0600), so the next start resumes the chain instead\nof replaying a token the IdP already invalidated.  Required for IdPs that\nissue single-use refresh tokens.\n\nA refresh token serves **one process at a time**: whoever exchanges it\ninvalidates the copy everyone else holds.  Nothing here enforces that, so\npoint each long-lived consumer at its own file.\n\nTakes precedence over `refresh_token` when both are set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "description": "Optional scope parameter for the token request (provider only)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "HTTP timeout for token requests (default: 30s, provider only)",
+          "type": "string",
+          "default": "30s"
+        }
+      },
+      "required": [
+        "issuer_url",
+        "claim_cache_ttl"
+      ]
+    },
+    "Config5": {
       "type": "object",
       "properties": {
         "base": {
@@ -527,7 +662,7 @@
         }
       }
     },
-    "Config5": {
+    "Config6": {
       "type": "object",
       "properties": {
         "interval": {
@@ -541,6 +676,26 @@
           "minimum": 0
         }
       }
+    },
+    "ConnType": {
+      "description": "The type of connection a client establishes.\n\nDetermines how the datapath treats messages on this connection\n(routing rules, subscription forwarding, etc.).",
+      "oneOf": [
+        {
+          "description": "Connection with a remote SLIM instance in other deployment.\nAlways handled by the control plane.",
+          "type": "string",
+          "const": "remote"
+        },
+        {
+          "description": "Connection with a peer replica in the same deployment.",
+          "type": "string",
+          "const": "peer"
+        },
+        {
+          "description": "Connection to the first SLIM node in the network\nEdge connections are handled by the data plane",
+          "type": "string",
+          "const": "edge"
+        }
+      ]
     },
     "Duration": {
       "type": "object",
@@ -559,6 +714,26 @@
       "required": [
         "secs",
         "nanos"
+      ]
+    },
+    "IdentityBinding": {
+      "description": "What to do when a peer's identity isn't bound to what it presents, for\nexample a token whose `sub` doesn't belong to the trusted key that signed it.",
+      "oneOf": [
+        {
+          "description": "Don't check.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Check, and log a warning on a mismatch.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "Check, and reject on a mismatch.",
+          "type": "string",
+          "const": "enforce"
+        }
       ]
     },
     "JwtKey": {
@@ -723,6 +898,50 @@
     },
     "OpaqueString": {
       "type": "string"
+    },
+    "PolicyConfig": {
+      "description": "Policy evaluated against JWT claims on every authenticated request.\n\nYAML shape (externally tagged — use exactly one key):\n```yaml\npolicy:\n  rego: |\n    package slim.auth\n    default allow = false\n    allow if \"admin\" in input.claims.groups\n\npolicy:\n  rego_file: /etc/slim/auth.rego\n\npolicy:\n  cel: '\"admin\" in claims.groups'\n```",
+      "oneOf": [
+        {
+          "description": "Inline Rego policy. Must define `package slim.auth` with `default allow = false`.\nClaims available as `input.claims.*`.",
+          "type": "object",
+          "properties": {
+            "rego": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "rego"
+          ]
+        },
+        {
+          "description": "Path to a `.rego` file read at server startup.",
+          "type": "object",
+          "properties": {
+            "rego_file": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "rego_file"
+          ]
+        },
+        {
+          "description": "CEL expression that must evaluate to `true`.\nClaims available as `claims.*` (e.g. `\"admin\" in claims.groups`).",
+          "type": "object",
+          "properties": {
+            "cel": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "cel"
+          ]
+        }
+      ]
     },
     "ProxyConfig": {
       "type": "object",
