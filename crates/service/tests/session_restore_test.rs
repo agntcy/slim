@@ -713,7 +713,7 @@ async fn test_participant_hard_close_deletes_persisted_session() {
 }
 
 /// A participant is removed from a group and added again right away, with persistence
-/// on (agntcy/slim#2403). The re-add races the participant's deletion of the session it
+/// on.The re-add races the participant's deletion of the session it
 /// left, which has the same session id and the same MLS group id. Every round, the
 /// participant joins a new session, decrypts a fresh message, and keeps the persisted
 /// state of the new session.
