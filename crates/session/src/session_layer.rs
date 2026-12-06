@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Standard library imports
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use display_error_chain::ErrorChainExt;
@@ -12,6 +12,7 @@ use rand::RngExt;
 
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::watch;
 use tracing::{Instrument, debug, error, warn};
 
 use slim_auth::identity_binding::IdentityBinding;
@@ -94,11 +95,14 @@ where
     /// Session pool
     pool: Arc<SyncRwLock<HashMap<u32, Arc<SessionController>>>>,
 
-    /// Session ids being built. A session is built (and initialized) before it is
-    /// inserted into the pool; the id is held here meanwhile, so that two builds
-    /// for the same id cannot both run, and the one that loses never touches the
-    /// persisted state or the pool entry of the one that wins.
-    reserved_ids: Arc<SyncMutex<HashSet<u32>>>,
+    /// Session ids being built, or whose persisted state is being deleted. A session
+    /// is built (and initialized) before it is inserted into the pool; the id is held
+    /// here meanwhile, so that two builds for the same id cannot both run, and the one
+    /// that loses never touches the persisted state or the pool entry of the one that
+    /// wins. A closed session leaves the pool before its persisted state is deleted;
+    /// the id is held here meanwhile, so that no session is built on it until then.
+    /// An id is never both in the pool and here.
+    reserved_ids: ReservedIds,
 
     /// Default name of the local app
     app_id: u128,
@@ -152,27 +156,98 @@ where
     group_storage: Option<SlimGroupStateStorage>,
 }
 
-/// Reserve `id`, or `None` if a session with that id is in `pool` or being built.
-fn reserve(
-    pool: &SyncRwLock<HashMap<u32, Arc<SessionController>>>,
-    reserved_ids: &Arc<SyncMutex<HashSet<u32>>>,
+type ReservedIds = Arc<SyncMutex<HashMap<u32, Reserved>>>;
+
+/// What a session id is reserved for.
+enum Reserved {
+    /// A session is being built on the id.
+    Build,
+    /// The persisted state of the session that had the id is being deleted. The
+    /// receiver is closed when the deletion ends.
+    Delete(watch::Receiver<()>),
+}
+
+/// Why an id cannot be reserved.
+enum Busy {
+    /// A session with the id is in the pool or being built.
+    Taken,
+    /// The persisted state of the session that had the id is being deleted. The
+    /// receiver is closed when the deletion ends and the id can be reserved again.
+    Deleting(watch::Receiver<()>),
+}
+
+/// Reserve `id` in `reserved_ids`, unless a session with that id is in `pool` or the
+/// id is already reserved. The caller holds the pool lock, so that the check and the
+/// reservation are one step with respect to pool updates.
+fn reserve_in(
+    pool: &HashMap<u32, Arc<SessionController>>,
+    reserved_ids: &ReservedIds,
     id: u32,
-) -> Option<IdReservation> {
-    let pool = pool.read();
+    for_delete: bool,
+) -> Result<IdReservation, Busy> {
     let mut reserved = reserved_ids.lock();
-    if pool.contains_key(&id) || !reserved.insert(id) {
-        return None;
+    if pool.contains_key(&id) {
+        return Err(Busy::Taken);
     }
-    Some(IdReservation {
+    match reserved.get(&id) {
+        Some(Reserved::Build) => return Err(Busy::Taken),
+        Some(Reserved::Delete(done)) => return Err(Busy::Deleting(done.clone())),
+        None => {}
+    }
+    let done = if for_delete {
+        let (tx, rx) = watch::channel(());
+        reserved.insert(id, Reserved::Delete(rx));
+        Some(tx)
+    } else {
+        reserved.insert(id, Reserved::Build);
+        None
+    };
+    Ok(IdReservation {
         reserved: reserved_ids.clone(),
         id,
+        _done: done,
     })
+}
+
+/// Reserve `id` to build a session on it. See [`reserve_in`].
+fn reserve(
+    pool: &SyncRwLock<HashMap<u32, Arc<SessionController>>>,
+    reserved_ids: &ReservedIds,
+    id: u32,
+) -> Result<IdReservation, Busy> {
+    reserve_in(&pool.read(), reserved_ids, id, false)
+}
+
+/// Take the session `id` of `generation` out of `pool`, and reserve the id so that the
+/// persisted state of the session can be deleted. Both happen under the pool lock, so
+/// no message is routed to the closed session meanwhile and no session is built on the
+/// id until the reservation is dropped. Returns the removed controller, if the session
+/// was in the pool, so that it is dropped outside the lock.
+///
+/// `None` if the id now belongs to another session (in the pool, being built, or being
+/// deleted): its persisted state is not this session's to delete.
+fn take_for_delete(
+    pool: &SyncRwLock<HashMap<u32, Arc<SessionController>>>,
+    reserved_ids: &ReservedIds,
+    id: u32,
+    generation: u64,
+) -> Option<(Option<Arc<SessionController>>, IdReservation)> {
+    let mut pool = pool.write();
+    let removed = match pool.get(&id).map(|controller| controller.generation()) {
+        Some(owner) if owner != generation => return None,
+        Some(_) => pool.remove(&id),
+        None => None,
+    };
+    let reservation = reserve_in(&pool, reserved_ids, id, true).ok()?;
+    Some((removed, reservation))
 }
 
 /// Holds a session id in [`SessionLayer::reserved_ids`] until dropped.
 struct IdReservation {
-    reserved: Arc<SyncMutex<HashSet<u32>>>,
+    reserved: ReservedIds,
     id: u32,
+    /// Dropped after the id is released, which wakes whoever waits for a deletion.
+    _done: Option<watch::Sender<()>>,
 }
 
 impl Drop for IdReservation {
@@ -281,7 +356,7 @@ where
         let initial_key = Self::name_to_key(&app_name);
         let sl = SessionLayer {
             pool: Arc::new(SyncRwLock::new(HashMap::new())),
-            reserved_ids: Arc::new(SyncMutex::new(HashSet::new())),
+            reserved_ids: Arc::new(SyncMutex::new(HashMap::new())),
             app_id: app_name.id(),
             app_names: SyncRwLock::new(HashMap::from([(initial_key, 0)])),
             identity_provider,
@@ -603,9 +678,26 @@ where
     }
 
     /// Reserve `id` for a session that is about to be built, or `None` if a session
-    /// with that id is in the pool or being built. The reservation is released on drop.
+    /// with that id is in the pool, being built, or being deleted. The reservation is
+    /// released on drop.
     fn reserve_id(&self, id: u32) -> Option<IdReservation> {
-        reserve(&self.pool, &self.reserved_ids, id)
+        reserve(&self.pool, &self.reserved_ids, id).ok()
+    }
+
+    /// Like [`Self::reserve_id`], but if the persisted state of a closed session with
+    /// that id is being deleted, wait for the deletion to end instead of failing.
+    async fn reserve_id_after_delete(&self, id: u32) -> Option<IdReservation> {
+        loop {
+            match reserve(&self.pool, &self.reserved_ids, id) {
+                Ok(reservation) => return Some(reservation),
+                Err(Busy::Taken) => return None,
+                Err(Busy::Deleting(mut done)) => {
+                    debug!(%id, "waiting for the previous session with this id to be deleted");
+                    // Never sent on: resolves when the deletion drops its sender.
+                    let _ = done.changed().await;
+                }
+            }
+        }
     }
 
     /// Create a new session and add it to the pool
@@ -619,14 +711,15 @@ where
     ) -> Result<SessionContext, SessionError> {
         // Pick the id and reserve it, so that nothing else builds a session with it
         // until this one is in the pool (or has failed).
-        let (session_id, _reservation) = match id {
+        let (session_id, reservation) = match id {
             Some(id) => {
                 // make sure provided id is in range
                 if !SESSION_RANGE.contains(&id) {
                     return Err(SessionError::InvalidSessionId(id));
                 }
                 let reservation = self
-                    .reserve_id(id)
+                    .reserve_id_after_delete(id)
+                    .await
                     .ok_or(SessionError::SessionIdAlreadyUsed(id))?;
                 (id, reservation)
             }
@@ -694,6 +787,9 @@ where
             return Err(SessionError::SessionIdAlreadyUsed(session_id));
         }
         pool.insert(session_id, session_controller.clone());
+        // Released under the pool lock: an id is never both in the pool and reserved.
+        drop(reservation);
+        drop(pool);
 
         Ok(SessionContext::new(session_controller, app_rx))
     }
@@ -746,7 +842,7 @@ where
         use crate::persistence::{decode_direction, decode_name};
 
         let session_id = record.session_id;
-        let _reservation = self
+        let reservation = self
             .reserve_id(session_id)
             .ok_or(SessionError::SessionIdAlreadyUsed(session_id))?;
         let source = decode_name(&record.source)?;
@@ -789,6 +885,7 @@ where
                 return Err(SessionError::SessionIdAlreadyUsed(session_id));
             }
             pool.insert(session_id, controller.clone());
+            drop(reservation);
         }
         // Pool insertion must precede the rejoin: the online announcement's
         // acks/NACKs are routed back to the controller through the pool.
@@ -848,29 +945,15 @@ where
                                 // its footprint. A controller sends this twice on a
                                 // participant leave (as soon as the leave is accepted, and
                                 // when its loop ends), so the second can arrive after the
-                                // id was reused.
-                                let owner = pool_clone
-                                    .read()
-                                    .get(&session_id)
-                                    .map(|controller| controller.generation());
-                                // Held while the footprint of an id that is not in the pool
-                                // is deleted, so that no session can be built on the id
-                                // meanwhile.
-                                let _reservation;
-                                match owner {
-                                    Some(owner) if owner != generation => {
-                                        debug!(%session_id, "id belongs to a newer session, ignoring");
-                                        continue;
-                                    }
-                                    Some(_) => {}
-                                    None => match reserve(&pool_clone, &reserved_ids, session_id) {
-                                        Some(reservation) => _reservation = reservation,
-                                        None => {
-                                            debug!(%session_id, "id is being reused, ignoring");
-                                            continue;
-                                        }
-                                    },
-                                }
+                                // id was reused. A JoinRequest for the id that arrives
+                                // while the footprint is deleted waits for the reservation,
+                                // then builds a new session.
+                                let Some((_removed, _reservation)) =
+                                    take_for_delete(&pool_clone, &reserved_ids, session_id, generation)
+                                else {
+                                    debug!(%session_id, "id belongs to another session, ignoring");
+                                    continue;
+                                };
                                 // A DeleteSession is only sent on a permanent
                                 // teardown (hard close or group leave), never on
                                 // a graceful shutdown, so it is safe to drop the
@@ -894,11 +977,6 @@ where
                                     if let Err(e) = kv.delete(&key) {
                                         warn!(%session_id, error = %e.chain(), "failed to delete persisted session record");
                                     }
-                                }
-                                // Only now free the id (if it is in the pool): until then no
-                                // session can reserve it.
-                                if owner.is_some() {
-                                    pool_clone.write().remove(&session_id);
                                 }
                             }
                             Some(Ok(m)) => {
@@ -1142,6 +1220,8 @@ where
     /// first use). The id is reserved for the duration, so a repeated JoinRequest
     /// meanwhile is dropped, and the number of concurrent builds is bounded by the
     /// same slots as pre-session verification, since the sender is not yet verified.
+    /// If a closed session with the same id is still being deleted, the build waits
+    /// for the deletion to end.
     fn handle_join_request(
         self: &Arc<Self>,
         message: Message,
@@ -1950,6 +2030,246 @@ mod tests {
         release.notify_one();
         building.await.unwrap().expect("the build must succeed");
         assert_eq!(layer.pool_size(), 1);
+    }
+
+    fn p2p_config() -> SessionConfig {
+        SessionConfig {
+            session_type: ProtoSessionType::PointToPoint,
+            max_retries: Some(3),
+            interval: Some(std::time::Duration::from_secs(1)),
+            mls_settings: None,
+            initiator: true,
+            metadata: Default::default(),
+        }
+    }
+
+    /// A multicast JoinRequest for session `id`, addressed to `local_name`.
+    fn multicast_join_request(
+        layer: &SessionLayer<MockTokenProvider, MockVerifier>,
+        local_name: &ProtoName,
+        id: u32,
+        message_id: u32,
+    ) -> Message {
+        Message::builder()
+            .source(make_name(&["remote", "app", "v1"]).with_id(1))
+            .destination(local_name.clone().with_id(layer.app_id()))
+            .identity("")
+            .forward_to(0)
+            .incoming_conn(0)
+            .session_type(ProtoSessionType::Multicast)
+            .session_message_type(ProtoSessionMessageType::JoinRequest)
+            .session_id(id)
+            .message_id(message_id)
+            .payload(
+                CommandPayload::builder()
+                    .join_request(
+                        None,
+                        None,
+                        Some(make_name(&["ch", "data", "v1"]).with_id(10)),
+                        Some(make_name(&["ch", "data", "v1"]).with_id(11)),
+                        None,
+                    )
+                    .as_content(),
+            )
+            .build_publish()
+            .unwrap()
+    }
+
+    /// Wait until `cond` holds, failing after a few seconds.
+    async fn wait_until(what: &str, cond: impl Fn() -> bool) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !cond() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    /// The owner of an id leaves the pool and the id is reserved in the same step. A
+    /// `DeleteSession` of an older session, or for an id that is being built or already
+    /// being deleted, takes nothing.
+    #[tokio::test]
+    async fn test_take_for_delete() {
+        let (layer, _rx_slim, _rx_app) = setup_session_layer();
+        let name = make_name(&["local", "app", "v1"]);
+        let session = layer
+            .create_session_internal(p2p_config(), name.clone(), name.clone(), name, Some(100))
+            .await
+            .unwrap();
+        let generation = session.session_arc().unwrap().generation();
+
+        // An older generation does not own the id.
+        assert!(take_for_delete(&layer.pool, &layer.reserved_ids, 100, generation + 1).is_none());
+        assert_eq!(layer.pool_size(), 1);
+
+        // The owner leaves the pool, and the id stays reserved until the deletion ends.
+        let (removed, deleting) =
+            take_for_delete(&layer.pool, &layer.reserved_ids, 100, generation).unwrap();
+        assert_eq!(removed.unwrap().generation(), generation);
+        assert!(layer.is_pool_empty());
+        assert!(layer.reserve_id(100).is_none());
+
+        // A second `DeleteSession` while the first is deleting takes nothing.
+        assert!(take_for_delete(&layer.pool, &layer.reserved_ids, 100, generation).is_none());
+
+        drop(deleting);
+        assert!(layer.reserve_id(100).is_some());
+
+        // An id that is not in the pool is reserved for the deletion.
+        let (removed, _deleting) =
+            take_for_delete(&layer.pool, &layer.reserved_ids, 200, 0).unwrap();
+        assert!(removed.is_none());
+
+        // An id being built belongs to the build.
+        let _building = layer.reserve_id(300).unwrap();
+        assert!(take_for_delete(&layer.pool, &layer.reserved_ids, 300, 0).is_none());
+    }
+
+    /// A build with an explicit id waits while the persisted state of a closed session
+    /// with that id is deleted, instead of failing, and builds once the deletion ends.
+    #[tokio::test]
+    async fn test_a_build_waits_for_the_deletion_of_its_id() {
+        let (layer, _rx_slim, _rx_app) = setup_session_layer();
+        let deleting = take_for_delete(&layer.pool, &layer.reserved_ids, 100, 0)
+            .unwrap()
+            .1;
+
+        let name = make_name(&["local", "app", "v1"]);
+        let mut building = {
+            let layer = layer.clone();
+            tokio::spawn(async move {
+                layer
+                    .create_session_internal(
+                        p2p_config(),
+                        name.clone(),
+                        name.clone(),
+                        name,
+                        Some(100),
+                    )
+                    .await
+            })
+        };
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut building)
+                .await
+                .is_err(),
+            "the build must wait for the deletion"
+        );
+        assert!(layer.is_pool_empty());
+
+        drop(deleting);
+        let session = tokio::time::timeout(std::time::Duration::from_secs(5), building)
+            .await
+            .expect("the build must resume when the deletion ends")
+            .unwrap()
+            .expect("the build must succeed");
+        assert_eq!(session.session_arc().unwrap().id(), 100);
+        assert_eq!(layer.pool_size(), 1);
+        // The id is in the pool and no longer reserved.
+        assert!(layer.reserved_ids.lock().is_empty());
+    }
+
+    /// A participant leaves and is added again with the same id (agntcy/slim#2403). The
+    /// JoinRequest for the new session arrives while the old one's persisted state is
+    /// deleted: it is neither routed to the closed session nor dropped, but builds a new
+    /// session once the deletion ends.
+    #[tokio::test]
+    async fn test_join_request_during_delete_builds_a_new_session() {
+        let (layer, _rx_slim, _rx_app) = setup_session_layer();
+        let local_name = make_name(&["local", "app", "v1"]);
+        layer.add_app_name(local_name.clone(), 0);
+
+        layer
+            .handle_message_from_slim(multicast_join_request(&layer, &local_name, 42, 1))
+            .await
+            .unwrap();
+        wait_until("the first session", || layer.pool_size() == 1).await;
+        let old = layer.pool.read().get(&42).cloned().unwrap();
+
+        // The old session closes: it leaves the pool, and its state is being deleted.
+        let (removed, deleting) =
+            take_for_delete(&layer.pool, &layer.reserved_ids, 42, old.generation()).unwrap();
+        assert!(Arc::ptr_eq(&removed.unwrap(), &old));
+
+        // The moderator adds the participant again.
+        layer
+            .handle_message_from_slim(multicast_join_request(&layer, &local_name, 42, 2))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            layer.is_pool_empty(),
+            "no session is built on the id while it is deleted"
+        );
+
+        drop(deleting);
+        wait_until("the new session", || layer.pool_size() == 1).await;
+        let new = layer.pool.read().get(&42).cloned().unwrap();
+        assert!(!Arc::ptr_eq(&new, &old));
+        assert_ne!(new.generation(), old.generation());
+    }
+
+    /// End to end through the layer's `DeleteSession` handler, with persistence: the
+    /// session leaves the pool, its record is deleted, and the id can be built again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_delete_session_frees_the_id_for_a_new_join() {
+        use crate::persistence::session_key;
+        use slim_persistence::PersistenceConfig;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (tx_slim, _rx_slim) = mpsc::channel(16);
+        let (tx_app, _rx_app) = mpsc::channel(16);
+        let layer = Arc::new(SessionLayer::new_with_persistence(
+            make_name(&["test", "app", "v1"]),
+            MockTokenProvider,
+            MockVerifier,
+            999,
+            tx_slim,
+            tx_app,
+            Direction::Bidirectional,
+            "test".to_string(),
+            Some(PersistenceConfig::new(dir.path())),
+            false,
+        ));
+        let kv = layer.kv_store.clone().expect("persistence is enabled");
+        let local_name = make_name(&["local", "app", "v1"]);
+        layer.add_app_name(local_name.clone(), 0);
+
+        layer
+            .handle_message_from_slim(multicast_join_request(&layer, &local_name, 42, 1))
+            .await
+            .unwrap();
+        wait_until("the first session", || layer.pool_size() == 1).await;
+        let old_generation = layer.pool.read().get(&42).unwrap().generation();
+        kv.put(&session_key(42), b"record").unwrap();
+
+        layer
+            .tx_session
+            .send(Ok(SessionMessage::DeleteSession {
+                session_id: 42,
+                generation: old_generation,
+            }))
+            .await
+            .unwrap();
+        // The id is released only after the record is gone.
+        wait_until("the deletion", || {
+            layer.is_pool_empty()
+                && layer.reserved_ids.lock().is_empty()
+                && kv.get(&session_key(42)).unwrap().is_none()
+        })
+        .await;
+
+        layer
+            .handle_message_from_slim(multicast_join_request(&layer, &local_name, 42, 2))
+            .await
+            .unwrap();
+        wait_until("the new session", || layer.pool_size() == 1).await;
+        assert_ne!(
+            layer.pool.read().get(&42).unwrap().generation(),
+            old_generation
+        );
     }
 
     #[tokio::test]

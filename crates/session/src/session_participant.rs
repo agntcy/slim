@@ -656,6 +656,14 @@ where
             id = %msg.get_id(),
             "received join request",
         );
+        // A closing session must not join again: its reply would carry a key package
+        // of the MLS group being torn down, and the moderator would add a member that
+        // never receives its welcome. The moderator resends the request, which reaches
+        // a new session once this one has left the pool.
+        if self.common.processing_state == ProcessingState::Draining {
+            debug!("dropping join request: the session is closing");
+            return Ok(SessionOutput::new());
+        }
         let source = msg.get_source();
         self.moderator_name = Some(source.clone());
 
@@ -2056,6 +2064,76 @@ mod tests {
         } else {
             panic!("Expected DeleteSession message");
         }
+    }
+
+    /// A participant that is leaving does not answer a JoinRequest: a JoinReply would
+    /// offer a key package of the group being torn down, and the moderator would add a
+    /// member that never receives its welcome. The moderator resends the request, which
+    /// reaches a new session once this one has left the pool.
+    #[tokio::test]
+    async fn test_draining_participant_ignores_join_request() {
+        let (mut participant, mut rx_slim, mut rx_session_layer, _rx_session) =
+            setup_participant(ProtoSessionType::Multicast);
+        participant.init().await.unwrap();
+        participant.subscribed = true;
+
+        let moderator = make_name(&["moderator", "app", "v1"]).with_id(300);
+        participant.moderator_name = Some(moderator.clone());
+
+        let control = |kind: ProtoSessionMessageType, id: u32, payload: CommandPayload| {
+            Message::builder()
+                .source(moderator.clone())
+                .destination(participant.common.settings.source.clone())
+                .identity("")
+                .forward_to(0)
+                .incoming_conn(12345)
+                .session_type(ProtoSessionType::Multicast)
+                .session_message_type(kind)
+                .session_id(1)
+                .message_id(id)
+                .payload(payload.as_content())
+                .build_publish()
+                .unwrap()
+        };
+        let leave = control(
+            ProtoSessionMessageType::LeaveRequest,
+            500,
+            CommandPayload::builder().leave_request(),
+        );
+        let join = control(
+            ProtoSessionMessageType::JoinRequest,
+            501,
+            CommandPayload::builder().join_request(
+                Some(3),
+                Some(std::time::Duration::from_secs(1)),
+                None,
+                None,
+                None,
+            ),
+        );
+
+        participant.on_leave_request(leave).await.unwrap();
+        assert_eq!(
+            participant.common.processing_state,
+            ProcessingState::Draining
+        );
+        assert!(matches!(
+            rx_session_layer.try_recv(),
+            Ok(Ok(SessionMessage::DeleteSession { session_id: 1, .. }))
+        ));
+
+        let sub_mgr = participant.common.settings.subscription_manager.clone();
+        let output = run_with_acks(
+            participant.process_control_message(MessageDirection::North, join, None),
+            &mut rx_slim,
+            &sub_mgr,
+        )
+        .await
+        .unwrap();
+        assert!(
+            output.is_empty(),
+            "a leaving participant must not answer a join request"
+        );
     }
 
     #[tokio::test]
