@@ -712,6 +712,134 @@ async fn test_participant_hard_close_deletes_persisted_session() {
     );
 }
 
+/// A participant is removed from a group and added again right away, with persistence
+/// on (agntcy/slim#2403). The re-add races the participant's deletion of the session it
+/// left, which has the same session id and the same MLS group id. Every round, the
+/// participant joins a new session, decrypts a fresh message, and keeps the persisted
+/// state of the new session.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_participant_removed_and_readded_with_persistence() {
+    const ROUNDS: usize = 5;
+
+    let port = reserve_local_port();
+    tokio::spawn(async move {
+        let _ = run_slim_node(port).await;
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let moderator_name = Name::from_strings(["org", "ns", "moderator"]);
+    let participant_name = Name::from_strings(["org", "ns", "participant"]);
+    let channel = Name::from_strings(["channel", "readd", "test"]);
+
+    let moderator_dir = tempfile::tempdir().unwrap();
+    let participant_dir = tempfile::tempdir().unwrap();
+
+    let moderator_secret = SharedSecret::new("moderator-identity", TEST_VALID_SECRET).unwrap();
+    let participant_secret = SharedSecret::new("participant-identity", TEST_VALID_SECRET).unwrap();
+
+    let (moderator_app, _moderator_rx, moderator_conn, _moderator_svc) = create_persistent_app(
+        port,
+        &moderator_name,
+        moderator_secret,
+        moderator_dir.path(),
+    )
+    .await;
+    let (participant_app, mut participant_rx, _participant_conn, _participant_svc) =
+        create_persistent_app(
+            port,
+            &participant_name,
+            participant_secret,
+            participant_dir.path(),
+        )
+        .await;
+
+    let received = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = received.clone();
+    let _participant_listener = tokio::spawn(async move {
+        while let Some(Ok(Notification::NewSession(ctx))) = participant_rx.recv().await {
+            collect_messages(ctx, sink.clone());
+        }
+    });
+
+    let config = SessionConfig {
+        session_type: slim_datapath::api::ProtoSessionType::Multicast,
+        max_retries: Some(10),
+        interval: Some(Duration::from_secs(1)),
+        mls_settings: Some(MlsSettings::default()),
+        initiator: true,
+        metadata: Default::default(),
+    };
+    let (session_ctx, completion) = moderator_app
+        .create_session(config, channel.clone(), None)
+        .await
+        .expect("failed to create session");
+    completion.await.expect("session establishment failed");
+    moderator_app
+        .set_route(&participant_name, moderator_conn)
+        .await
+        .expect("failed to set route to participant");
+
+    let session = session_ctx.session_arc().expect("no session arc");
+    let session_id = session.id();
+    let publish = |text: String| {
+        let session = session.clone();
+        let channel = channel.clone();
+        async move {
+            session
+                .publish_with_flags(
+                    &channel,
+                    SlimHeaderFlags::new(10, None, None, None, None),
+                    text.into_bytes(),
+                    None,
+                    None,
+                )
+                .await
+                .expect("publish failed");
+        }
+    };
+
+    session
+        .invite_participant(&participant_name)
+        .await
+        .expect("invite failed")
+        .await
+        .expect("invite completion failed");
+    publish("round-initial".into()).await;
+    wait_for_message(&received, "round-initial", Duration::from_secs(10)).await;
+
+    for round in 0..ROUNDS {
+        session
+            .remove_participant(&participant_name)
+            .await
+            .expect("remove failed")
+            .await
+            .expect("remove completion failed");
+
+        let started = std::time::Instant::now();
+        session
+            .invite_participant(&participant_name)
+            .await
+            .expect("re-invite failed")
+            .await
+            .unwrap_or_else(|e| panic!("re-add #{round} failed: {e}"));
+        println!("re-add #{round} took {:?}", started.elapsed());
+
+        let text = format!("round-{round}");
+        publish(text.clone()).await;
+        wait_for_message(&received, &text, Duration::from_secs(10)).await;
+
+        // The deletion of the session that was left did not touch the new one.
+        assert!(
+            participant_app.get_session(session_id).is_some(),
+            "re-add #{round}: the participant must have the new session"
+        );
+        assert!(
+            !participant_app.stored_mls_group_ids().is_empty(),
+            "re-add #{round}: the new session's MLS group state must be stored"
+        );
+    }
+}
+
 /// Moderator invites two members, member2 goes offline (close), moderator then
 /// invites a third member (advancing the MLS epoch), and member2 rejoins.
 /// Because the epoch has moved on, the initial rejoin is NACKed and member2
