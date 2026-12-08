@@ -20,6 +20,7 @@ Every SLIM application has an identity — a string identifier that travels with
 | Shared secret | `<base_name>_<random_suffix>` — derived from the application name with a unique random component |
 | JWT | The `sub` (subject) claim of the JWT, set by the token issuer |
 | SPIRE | The SPIFFE ID from the JWT-SVID (e.g. `spiffe://domain.test/ns/default/sa/my-app`) |
+| Custom identity | The `sub` your provider returns and your verifier reports, in the form your scheme uses |
 
 The credential does not authenticate the application to the SLIM node as in a login model. It determines how the application's identity token is signed when sending and verified when receiving. With MLS, the receiving session verifies every control message's identity token using the same credential mechanism and drops those that fail, and MLS authenticates the sender of each data message. Without MLS, a session always verifies the requests that set it up, [identity binding](#name-ids-and-identity-binding) covers its other control messages, and data messages aren't authenticated end to end.
 
@@ -120,6 +121,12 @@ SLIM integrates with SPIRE by consuming JWT-SVIDs from the SPIRE Workload API. T
 
 **Use when:** Production deployments, especially Kubernetes, where strong workload identity and automatic rotation are required.
 
+### Custom identity (language bindings)
+
+The four methods above are selected by configuration. When none of them matches how your platform issues credentials, the language bindings let you supply the identity yourself: implement the `IdentityProvider` and `IdentityVerifier` traits and pass the objects to the app instead of the configuration enums. The provider mints the token and signs the session control messages; the verifier checks peers' tokens and returns the subject and the public key SLIM needs to check their signatures.
+
+**Use when:** Your platform already issues a credential SLIM does not speak, such as a cloud workload token or an OAuth access token with a DPoP confirmation, or when signing keys have to stay in a HSM or secret manager. See [Custom Identity Providers](./custom-identity.md) for the contract and a worked example.
+
 ## Choosing a Credential Method
 
 | Method | Application identity | Rotation | Workload attestation | Recommended for |
@@ -129,9 +136,11 @@ SLIM integrates with SPIRE by consuming JWT-SVIDs from the SPIRE Workload API. T
 | JWT (SLIM-issued) | `sub` claim from token | Token expiry | No | Simple production, no IdP |
 | did:key | `did:key` of the application's Ed25519 key | Replace the key and the trust anchors | No | Per-application keys without an IdP |
 | SPIRE | SPIFFE ID | Automatic | Yes | Production, Kubernetes |
+| Custom identity | The `sub` your provider defines | Your scheme | Your scheme | Credentials your platform already issues |
 
 ## Related
 
 - [Naming](./naming.md) — How SLIM names map to application identities
+- [Custom Identity Providers](./custom-identity.md): implement your own identity provider and verifier in a language binding
 - [SLIM Data Plane Configuration](../components/data-plane/config.md) — Configure TLS, mTLS, shared secret, and JWT on a SLIM node
 - [Kubernetes Deployment](../deploy/kubernetes.md) — Deploy SLIM with SPIRE in Kubernetes
