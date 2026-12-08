@@ -164,4 +164,4 @@ spire:
 
 - [Kubernetes: Single Cluster](./kubernetes.md) — Standard Deployment for general-purpose single-cluster use
 - [Kubernetes: Multi-Cluster](./multicluster.md) — Extend SLIM across multiple clusters
-- [Authentication](../architecture/authentication.md) — SPIRE and mTLS configuration
+- [Authentication](../architecture/authentication.md): network authentication on links, and end-to-end authentication in the session layer

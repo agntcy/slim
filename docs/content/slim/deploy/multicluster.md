@@ -349,6 +349,6 @@ helm upgrade --install slim-spire \
 
 ## Next Steps
 
-- [Authentication](../architecture/authentication.md) — SPIRE, JWT, and mTLS configuration in depth
+- [Authentication](../architecture/authentication.md): network authentication on links, and end-to-end authentication in the session layer
 - [Controller Configuration Reference](../components/controller/config.md) — Controller config for multi-cluster setups
 - [Kubernetes: DaemonSet](./daemonset.md) — Node-affine deployment within a cluster
