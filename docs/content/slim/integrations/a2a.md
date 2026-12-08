@@ -52,4 +52,4 @@ Interoperability between the SLIMRPC implementations is continuously tested in [
 - [A2A SLIMRPC Custom Protocol Binding spec](https://github.com/a2aproject/experimental-cpb-slimrpc) — full specification including multicast RPC
 - [SLIMRPC](../components/sdk/slimrpc/index.md) — the RPC layer A2A runs over
 - [Sessions](../architecture/sessions/index.md) — how SLIM establishes secure sessions between agents
-- [Authentication](../architecture/authentication.md) — JWT, mTLS, and SPIFFE options
+- [Authentication](../architecture/authentication.md): network authentication on links, and end-to-end authentication in the session layer

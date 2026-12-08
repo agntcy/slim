@@ -243,4 +243,4 @@ slim:
 - [Kubernetes: DaemonSet](./daemonset.md) — One SLIM pod per node for node-affine workloads
 - [Kubernetes: Multi-Cluster](./multicluster.md) — Cross-cluster SLIM deployment
 - [Controller Configuration Reference](../components/controller/config.md) — Full Controller config options
-- [Authentication](../architecture/authentication.md) — SPIRE, JWT, and mTLS options
+- [Authentication](../architecture/authentication.md): network authentication on links, and end-to-end authentication in the session layer
