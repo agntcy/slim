@@ -10,6 +10,7 @@ For Node.js servers, CLI tools, and non-mobile JavaScript applications, use [`@a
 |---|---|
 | **Native targets** | iOS (React Native); Android is not supported yet |
 | **Web target** | Modern browsers with WebAssembly support |
+| **React Native** | 0.72 or later |
 | **Package** | [`@agntcy/slim-bindings-react-native`](https://www.npmjs.com/package/@agntcy/slim-bindings-react-native) on npm |
 | **Build tools** | Node.js 18+, recent stable Rust, 1.88+ (for building from source) |
 | **Examples** | [react-native/examples](https://github.com/agntcy/slim-bindings/tree/main/react-native/examples) in slim-bindings |
@@ -99,7 +100,7 @@ All operations that wait for network or session state must use their async varia
 
 | Type | Description |
 |---|---|
-| Default export / `/web` entry | Static entry point for initialisation and global service access |
+| Default export (native) | Namespace with initialisation and global service access; on `/web` use `uniffiInitAsync()` and `new Service(id)` |
 | `App` | Application handle for sessions, subscriptions, and routing |
 | `Session` | Session for sending and receiving messages |
 | `Name` | Identity in `org/namespace/app` format |
@@ -123,7 +124,19 @@ const sessionConfig: slimBindings.SessionConfig = {
 const session = await app.createSessionAndWaitAsync(sessionConfig, remoteName);
 ```
 
-Annotate the object as `SessionConfig` rather than typing it `any` — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, `maxRetries` and `interval` fall back to the SLIM defaults, and omitting `mlsSettings` disables MLS.
+Annotate the object as `SessionConfig` rather than typing it `any` — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, omitting `maxRetries` or `interval` gives fire-and-forget delivery (no acknowledgements, no retransmission), and omitting `mlsSettings` disables MLS.
+
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `createAppWithSecret(name, secret)` |
+| `did:key` | `createAppWithDidKeyAsync(name, privateKeyPem, trustedKeys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `createAppWithCustomIdentityAsync(name, provider, verifier, direction)` |
+
+These are the native (iOS) calls; they match the [Node.js SDK](./node.md#app-identity). `didKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`. A mobile app has no key files, so load the private key and the trust anchor from its secure storage.
 
 ## Transport Authentication
 

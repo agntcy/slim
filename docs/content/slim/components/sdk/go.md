@@ -74,13 +74,31 @@ if err != nil {
 }
 ```
 
-`MaxRetries` and `Interval` are `*uint32` and `*time.Duration`; leaving them nil uses the SLIM defaults. A nil `MlsSettings` disables MLS.
+`MaxRetries` and `Interval` are `*uint32` and `*time.Duration`; leaving either one nil gives fire-and-forget delivery (no acknowledgements, no retransmission). A nil `MlsSettings` disables MLS.
+
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `CreateAppWithSecret(name, secret)` |
+| `did:key` | `CreateAppWithDidKey(name, privateKeyPem, trustedKeys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `CreateAppWithCustomIdentity(name, provider, verifier, direction)` |
+
+Each also has an `Async` variant, which blocks the same way in Go, and the package has matching constructors (`AppNewWithDidKey`, `AppNewWithCustomIdentity`). `DidKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`, and `GenerateSignatureKeys()` creates a key pair for a custom `IdentityProvider`.
 
 ## Transport Authentication
 
 Separate from the app identity passed to `CreateAppWithSecret`, the gRPC connection to a SLIM node can carry its own credentials via `ClientConfig.Auth`.
 
 ### OIDC (client credentials)
+
+Optional fields are pointers. The OIDC snippets use a small package-level helper to take the address of a literal:
+
+```go
+func ptr[T any](v T) *T { return &v }
+```
 
 ```go
 timeout := 30 * time.Second
@@ -135,14 +153,12 @@ config.Auth = &auth
     "type": "oidc",
     "issuer_url": "https://auth.example.com",
     "client_id": "my-client",
-    "client_secret": "s3cr3t",
-    "audience": "slim",
-    "policy": { "cel": "\"admin\" in claims.groups" }
+    "client_secret": "s3cr3t"
   }
 }
 ```
 
-The schema matches the [client configuration schema](https://github.com/agntcy/slim/blob/slim-v2.0.0/crates/config/src/schema/client-config.schema.json) in the slim repository.
+The format follows the [client configuration schema](https://github.com/agntcy/slim/blob/main/crates/config/src/schema/client-config.schema.json) in the slim repository. The generated schema does not yet list the `oidc` auth type; its field names follow [`crates/config/src/client.rs`](https://github.com/agntcy/slim/blob/main/crates/config/src/client.rs) and [`crates/config/src/auth/oidc.rs`](https://github.com/agntcy/slim/blob/main/crates/config/src/auth/oidc.rs).
 
 ## SLIMRPC
 
