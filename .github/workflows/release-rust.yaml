@@ -46,7 +46,7 @@ jobs:
         uses: ./.github/actions/setup-rust
       - name: Run release-plz
         id: release-plz
-        uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release
           manifest_path: ./Cargo.toml
@@ -188,7 +188,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Two explicit patterns rather than one glob: excludes any
       # .sigstore.json/.intoto.jsonl sidecars already on the release from a
@@ -416,7 +416,7 @@ jobs:
         # shipped, so this is safe to run on every push.
         run: cargo publish --dry-run -p agntcy-slim-version
       - name: Run release-plz
-        uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release-pr
           manifest_path: ./Cargo.toml
