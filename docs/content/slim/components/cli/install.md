@@ -4,7 +4,7 @@
 
 ## Install
 
-Install `slimctl` with Homebrew on macOS and WinGet on Windows. On Linux, download the binary from the [GitHub releases page](https://github.com/agntcy/slim/releases).
+Install `slimctl` with Homebrew on macOS, WinGet on Windows, and the install script on Linux. If you cannot use the script, download the binary from the [GitHub releases page](https://github.com/agntcy/slim/releases).
 
 === "macOS (Homebrew)"
 
@@ -14,7 +14,33 @@ Install `slimctl` with Homebrew on macOS and WinGet on Windows. On Linux, downlo
     brew install slimctl
     ```
 
-=== "Linux (AMD64)"
+=== "Linux / macOS (install script)"
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | bash
+    ```
+
+    The script installs the latest release for your OS and CPU (Linux and macOS, AMD64 and ARM64). On Linux, it selects the `gnu` or `musl` build for you. It puts `slimctl` in `/usr/local/bin` when you run it as root. Otherwise, it uses `~/.local/bin`. Make sure that directory is on your `PATH`.
+
+    To change the install, set a variable on the `bash` side of the pipe:
+
+    | Variable | Effect |
+    | --- | --- |
+    | `SLIMCTL_VERSION` | Install a specific version, for example `3.5.2`. |
+    | `SLIMCTL_INSTALL_DIR` | Install to this directory. |
+    | `SLIMCTL_LIBC` | Set to `musl` to force the musl build. |
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | SLIMCTL_VERSION=3.5.2 bash
+    ```
+
+    !!! note "Put the variable before `bash`"
+        A variable placed before `curl` does not reach the script. The script then ignores it.
+
+    !!! tip "macOS"
+        On macOS, use Homebrew. Do not install with both methods, or you will have two copies of `slimctl`.
+
+=== "Linux (AMD64, manual)"
 
     ```bash
     curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-amd64-gnu.tar.gz
@@ -23,7 +49,7 @@ Install `slimctl` with Homebrew on macOS and WinGet on Windows. On Linux, downlo
     sudo chmod +x /usr/local/bin/slimctl
     ```
 
-=== "Linux (ARM64)"
+=== "Linux (ARM64, manual)"
 
     ```bash
     curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-arm64-gnu.tar.gz
@@ -47,8 +73,8 @@ Install slimctl, the SLIM CLI, on this machine.
 - macOS: run `brew tap agntcy/slim https://github.com/agntcy/slim.git`, then `brew install slimctl`.
   Before you run `brew trust --tap agntcy/slim`, ask me to approve it.
 - Windows: run `winget install AGNTCY.slimctl`.
-- Linux: download the binary for my CPU from https://github.com/agntcy/slim/releases,
-  and put it in /usr/local/bin.
+- Linux: run `curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | bash`.
+  If the install directory is not on my PATH, tell me.
 When the install is done, run `slimctl version` and show me the output.
 ```
 

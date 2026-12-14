@@ -25,7 +25,15 @@ By the end of this guide you will have a SLIM node running locally and an applic
     brew install slimctl
     ```
 
-=== "Linux (AMD64)"
+=== "Linux (install script)"
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | bash
+    ```
+
+    The script installs `slimctl` in `/usr/local/bin` when you run it as root. Otherwise, it uses `~/.local/bin`. Make sure that directory is on your `PATH`.
+
+=== "Linux (AMD64, manual)"
 
     ```bash
     curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-amd64-gnu.tar.gz
@@ -33,7 +41,7 @@ By the end of this guide you will have a SLIM node running locally and an applic
     sudo mv slimctl /usr/local/bin/
     ```
 
-=== "Linux (ARM64)"
+=== "Linux (ARM64, manual)"
 
     ```bash
     curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-arm64-gnu.tar.gz
