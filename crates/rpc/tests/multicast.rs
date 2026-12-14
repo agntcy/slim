@@ -678,8 +678,14 @@ async fn test_multicast_partial_error_unary() {
         },
     );
     // Members 1 and 2 succeed.
-    for i in 1..NUM_MEMBERS {
-        env.member_servers[i].register_unary_unary(
+    for (i, server) in env
+        .member_servers
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take(NUM_MEMBERS)
+    {
+        server.register_unary_unary(
             "TestService",
             "Echo",
             move |req: TestRequest, _ctx: Context| async move {
@@ -844,8 +850,14 @@ async fn test_multicast_error_origin_unary() {
         },
     );
     // Members 1 and 2 succeed.
-    for i in 1..NUM_MEMBERS {
-        env.member_servers[i].register_unary_unary(
+    for (i, server) in env
+        .member_servers
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take(NUM_MEMBERS)
+    {
+        server.register_unary_unary(
             "TestService",
             "Echo",
             move |req: TestRequest, _ctx: Context| async move {
@@ -1013,8 +1025,8 @@ async fn test_multicast_error_origin_multiple_failures() {
     let mut env = MulticastTestEnv::new("test-multicast-error-origin-multi", NUM_MEMBERS).await;
 
     // All members return errors with distinct messages.
-    for i in 0..NUM_MEMBERS {
-        env.member_servers[i].register_unary_unary(
+    for (i, server) in env.member_servers.iter().enumerate().take(NUM_MEMBERS) {
+        server.register_unary_unary(
             "TestService",
             "Echo",
             move |_req: TestRequest, _ctx: Context| async move {
@@ -1226,8 +1238,14 @@ async fn test_multicast_error_goes_only_to_the_caller() {
             Err::<TestResponse, _>(RpcError::internal("member 0 failed"))
         },
     );
-    for i in 1..NUM_MEMBERS {
-        env.member_servers[i].register_unary_unary(
+    for (i, server) in env
+        .member_servers
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take(NUM_MEMBERS)
+    {
+        server.register_unary_unary(
             "TestService",
             "Echo",
             move |req: TestRequest, _ctx: Context| async move {
