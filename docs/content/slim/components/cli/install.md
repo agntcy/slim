@@ -2,45 +2,17 @@
 
 `slimctl` is a command-line tool for managing SLIM Nodes and Controllers. It supports local development, route management, connection monitoring, and direct node access.
 
-## Pre-built Binaries
+## Install
 
-Download the binary for your platform from the [GitHub releases page](https://github.com/agntcy/slim/releases).
+Install `slimctl` with Homebrew on macOS and WinGet on Windows. On Linux, download the binary from the [GitHub releases page](https://github.com/agntcy/slim/releases).
 
-=== "macOS (Apple Silicon)"
-
-    ```bash
-    curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-arm64.tar.gz
-    tar -xzf slimctl-darwin-arm64.tar.gz
-    sudo mv slimctl /usr/local/bin/slimctl
-    sudo chmod +x /usr/local/bin/slimctl
-    ```
-
-    !!! warning "macOS Security"
-        You may need to allow the binary to run if blocked by Gatekeeper:
-
-        ```bash
-        sudo xattr -rd com.apple.quarantine /usr/local/bin/slimctl
-        ```
-
-        Alternatively, go to **System Settings > Privacy & Security** and allow the application when prompted.
-
-=== "macOS (Intel)"
+=== "macOS (Homebrew)"
 
     ```bash
-    curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-amd64.tar.gz
-    tar -xzf slimctl-darwin-amd64.tar.gz
-    sudo mv slimctl /usr/local/bin/slimctl
-    sudo chmod +x /usr/local/bin/slimctl
+    brew tap agntcy/slim https://github.com/agntcy/slim.git
+    brew trust --tap agntcy/slim
+    brew install slimctl
     ```
-
-    !!! warning "macOS Security"
-        You may need to allow the binary to run if blocked by Gatekeeper:
-
-        ```bash
-        sudo xattr -rd com.apple.quarantine /usr/local/bin/slimctl
-        ```
-
-        Alternatively, go to **System Settings > Privacy & Security** and allow the application when prompted.
 
 === "Linux (AMD64)"
 
@@ -60,34 +32,11 @@ Download the binary for your platform from the [GitHub releases page](https://gi
     sudo chmod +x /usr/local/bin/slimctl
     ```
 
-=== "Windows (AMD64)"
+=== "Windows (WinGet)"
 
     ```powershell
-    Invoke-WebRequest -Uri "https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip" -OutFile "slimctl.zip"
-    Expand-Archive -Path "slimctl.zip" -DestinationPath "."
-
-    # Move to a directory in your PATH (e.g., C:\Program Files\slimctl\)
+    winget install AGNTCY.slimctl
     ```
-
-    Alternatively, download directly from the [releases page](https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip).
-
-=== "Windows (ARM64)"
-
-    ```powershell
-    Invoke-WebRequest -Uri "https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-arm64.zip" -OutFile "slimctl.zip"
-    Expand-Archive -Path "slimctl.zip" -DestinationPath "."
-
-    # Move to a directory in your PATH (e.g., C:\Program Files\slimctl\)
-    ```
-
-    Alternatively, download directly from the [releases page](https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-arm64.zip).
-
-## Homebrew (macOS)
-
-```bash
-brew tap agntcy/slim https://github.com/agntcy/slim.git
-brew install slimctl
-```
 
 ## Building from Source
 
