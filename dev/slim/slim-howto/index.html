@@ -5251,36 +5251,18 @@
 </ul>
 <h2 id="step-1-install-slimctl">Step 1: Install slimctl</h2>
 <p><code>slimctl</code> is the quickest way to start a local SLIM node. Install it for your platform:</p>
-<div class="tabbed-set tabbed-alternate" data-tabs="1:6"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><input id="__tabbed_1_4" name="__tabbed_1" type="radio" /><input id="__tabbed_1_5" name="__tabbed_1" type="radio" /><input id="__tabbed_1_6" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">macOS (Homebrew)</label><label for="__tabbed_1_2">macOS (Apple Silicon)</label><label for="__tabbed_1_3">macOS (Intel)</label><label for="__tabbed_1_4">Linux (AMD64)</label><label for="__tabbed_1_5">Linux (ARM64)</label><label for="__tabbed_1_6">Windows</label></div>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:5"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><input id="__tabbed_1_4" name="__tabbed_1" type="radio" /><input id="__tabbed_1_5" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">macOS (Homebrew)</label><label for="__tabbed_1_2">Linux (install script)</label><label for="__tabbed_1_3">Linux (AMD64, manual)</label><label for="__tabbed_1_4">Linux (ARM64, manual)</label><label for="__tabbed_1_5">Windows (WinGet)</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code>brew<span class="w"> </span>tap<span class="w"> </span>agntcy/slim<span class="w"> </span>https://github.com/agntcy/slim.git
+brew<span class="w"> </span>trust<span class="w"> </span>--tap<span class="w"> </span>agntcy/slim
 brew<span class="w"> </span>install<span class="w"> </span>slimctl
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-arm64.tar.gz
-tar<span class="w"> </span>-xzf<span class="w"> </span>slimctl-darwin-arm64.tar.gz
-sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </span>/usr/local/bin/
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/agntcy/slim/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash
 </code></pre></div>
-<div class="admonition note">
-<p class="admonition-title">Gatekeeper</p>
-<p>If macOS blocks the binary, run:
-<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>xattr<span class="w"> </span>-rd<span class="w"> </span>com.apple.quarantine<span class="w"> </span>/usr/local/bin/slimctl
-</code></pre></div></p>
-</div>
-</div>
-<div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-amd64.tar.gz
-tar<span class="w"> </span>-xzf<span class="w"> </span>slimctl-darwin-amd64.tar.gz
-sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </span>/usr/local/bin/
-</code></pre></div>
-<div class="admonition note">
-<p class="admonition-title">Gatekeeper</p>
-<p>If macOS blocks the binary, run:
-<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>xattr<span class="w"> </span>-rd<span class="w"> </span>com.apple.quarantine<span class="w"> </span>/usr/local/bin/slimctl
-</code></pre></div></p>
-</div>
+<p>The script installs <code>slimctl</code> in <code>/usr/local/bin</code> when you run it as root. Otherwise, it uses <code>~/.local/bin</code>. Make sure that directory is on your <code>PATH</code>.</p>
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-amd64-gnu.tar.gz
@@ -5295,7 +5277,8 @@ sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<p>Download the binary from the <a href="https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip">GitHub releases page</a> and add it to your <code>PATH</code>. See <a href="../components/cli/install/">CLI Installation</a> for full Windows instructions.</p>
+<div class="highlight"><pre><span></span><code><span class="n">winget</span> <span class="n">install</span> <span class="n">AGNTCY</span><span class="p">.</span><span class="n">slimctl</span>
+</code></pre></div>
 </div>
 </div>
 </div>

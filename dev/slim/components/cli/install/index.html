@@ -1639,10 +1639,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#pre-built-binaries" class="md-nav__link">
+  <a href="#install" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Pre-built Binaries
+        Install
       
     </span>
   </a>
@@ -1650,10 +1650,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#homebrew-macos" class="md-nav__link">
+  <a href="#install-from-an-ai-coding-agent" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Homebrew (macOS)
+        Install from an AI Coding Agent
       
     </span>
   </a>
@@ -5097,10 +5097,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#pre-built-binaries" class="md-nav__link">
+  <a href="#install" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Pre-built Binaries
+        Install
       
     </span>
   </a>
@@ -5108,10 +5108,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#homebrew-macos" class="md-nav__link">
+  <a href="#install-from-an-ai-coding-agent" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Homebrew (macOS)
+        Install from an AI Coding Agent
       
     </span>
   </a>
@@ -5281,36 +5281,52 @@
 
 <h1 id="slim-cli-installation">SLIM CLI Installation</h1>
 <p><code>slimctl</code> is a command-line tool for managing SLIM Nodes and Controllers. It supports local development, route management, connection monitoring, and direct node access.</p>
-<h2 id="pre-built-binaries">Pre-built Binaries</h2>
-<p>Download the binary for your platform from the <a href="https://github.com/agntcy/slim/releases">GitHub releases page</a>.</p>
-<div class="tabbed-set tabbed-alternate" data-tabs="1:6"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><input id="__tabbed_1_4" name="__tabbed_1" type="radio" /><input id="__tabbed_1_5" name="__tabbed_1" type="radio" /><input id="__tabbed_1_6" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">macOS (Apple Silicon)</label><label for="__tabbed_1_2">macOS (Intel)</label><label for="__tabbed_1_3">Linux (AMD64)</label><label for="__tabbed_1_4">Linux (ARM64)</label><label for="__tabbed_1_5">Windows (AMD64)</label><label for="__tabbed_1_6">Windows (ARM64)</label></div>
+<h2 id="install">Install</h2>
+<p>Install <code>slimctl</code> with Homebrew on macOS, WinGet on Windows, and the install script on Linux. If you cannot use the script, download the binary from the <a href="https://github.com/agntcy/slim/releases">GitHub releases page</a>.</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:5"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><input id="__tabbed_1_4" name="__tabbed_1" type="radio" /><input id="__tabbed_1_5" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">macOS (Homebrew)</label><label for="__tabbed_1_2">Linux / macOS (install script)</label><label for="__tabbed_1_3">Linux (AMD64, manual)</label><label for="__tabbed_1_4">Linux (ARM64, manual)</label><label for="__tabbed_1_5">Windows (WinGet)</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-arm64.tar.gz
-tar<span class="w"> </span>-xzf<span class="w"> </span>slimctl-darwin-arm64.tar.gz
-sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </span>/usr/local/bin/slimctl
-sudo<span class="w"> </span>chmod<span class="w"> </span>+x<span class="w"> </span>/usr/local/bin/slimctl
+<div class="highlight"><pre><span></span><code>brew<span class="w"> </span>tap<span class="w"> </span>agntcy/slim<span class="w"> </span>https://github.com/agntcy/slim.git
+brew<span class="w"> </span>trust<span class="w"> </span>--tap<span class="w"> </span>agntcy/slim
+brew<span class="w"> </span>install<span class="w"> </span>slimctl
 </code></pre></div>
-<div class="admonition warning">
-<p class="admonition-title">macOS Security</p>
-<p>You may need to allow the binary to run if blocked by Gatekeeper:</p>
-<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>xattr<span class="w"> </span>-rd<span class="w"> </span>com.apple.quarantine<span class="w"> </span>/usr/local/bin/slimctl
-</code></pre></div>
-<p>Alternatively, go to <strong>System Settings &gt; Privacy &amp; Security</strong> and allow the application when prompted.</p>
-</div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-LO<span class="w"> </span>https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-amd64.tar.gz
-tar<span class="w"> </span>-xzf<span class="w"> </span>slimctl-darwin-amd64.tar.gz
-sudo<span class="w"> </span>mv<span class="w"> </span>slimctl<span class="w"> </span>/usr/local/bin/slimctl
-sudo<span class="w"> </span>chmod<span class="w"> </span>+x<span class="w"> </span>/usr/local/bin/slimctl
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/agntcy/slim/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash
 </code></pre></div>
-<div class="admonition warning">
-<p class="admonition-title">macOS Security</p>
-<p>You may need to allow the binary to run if blocked by Gatekeeper:</p>
-<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>xattr<span class="w"> </span>-rd<span class="w"> </span>com.apple.quarantine<span class="w"> </span>/usr/local/bin/slimctl
+<p>The script installs the latest release for your OS and CPU (Linux and macOS, AMD64 and ARM64). On Linux, it selects the <code>gnu</code> or <code>musl</code> build for you. It puts <code>slimctl</code> in <code>/usr/local/bin</code> when you run it as root. Otherwise, it uses <code>~/.local/bin</code>. Make sure that directory is on your <code>PATH</code>.</p>
+<p>To change the install, set a variable on the <code>bash</code> side of the pipe:</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SLIMCTL_VERSION</code></td>
+<td>Install a specific version, for example <code>3.5.2</code>.</td>
+</tr>
+<tr>
+<td><code>SLIMCTL_INSTALL_DIR</code></td>
+<td>Install to this directory.</td>
+</tr>
+<tr>
+<td><code>SLIMCTL_LIBC</code></td>
+<td>Set to <code>musl</code> to force the musl build.</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/agntcy/slim/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="nv">SLIMCTL_VERSION</span><span class="o">=</span><span class="m">3</span>.5.2<span class="w"> </span>bash
 </code></pre></div>
-<p>Alternatively, go to <strong>System Settings &gt; Privacy &amp; Security</strong> and allow the application when prompted.</p>
+<div class="admonition note">
+<p class="admonition-title">Put the variable before <code>bash</code></p>
+<p>A variable placed before <code>curl</code> does not reach the script. The script then ignores it.</p>
+</div>
+<div class="admonition tip">
+<p class="admonition-title">macOS</p>
+<p>On macOS, use Homebrew. Do not install with both methods, or you will have two copies of <code>slimctl</code>.</p>
 </div>
 </div>
 <div class="tabbed-block">
@@ -5328,27 +5344,56 @@ sudo<span class="w"> </span>chmod<span class="w"> </span>+x<span class="w"> </sp
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="nb">Invoke-WebRequest</span> <span class="n">-Uri</span> <span class="s2">&quot;https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip&quot;</span> <span class="n">-OutFile</span> <span class="s2">&quot;slimctl.zip&quot;</span>
-<span class="nb">Expand-Archive</span> <span class="n">-Path</span> <span class="s2">&quot;slimctl.zip&quot;</span> <span class="n">-DestinationPath</span> <span class="s2">&quot;.&quot;</span>
-
-<span class="c"># Move to a directory in your PATH (e.g., C:\Program Files\slimctl\)</span>
+<div class="highlight"><pre><span></span><code><span class="n">winget</span> <span class="n">install</span> <span class="n">AGNTCY</span><span class="p">.</span><span class="n">slimctl</span>
 </code></pre></div>
-<p>Alternatively, download directly from the <a href="https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip">releases page</a>.</p>
+</div>
+</div>
+</div>
+<h2 id="install-from-an-ai-coding-agent">Install from an AI Coding Agent</h2>
+<p>You can ask an AI coding agent to install <code>slimctl</code> for you. The agent must have access to a shell on your machine. Paste this prompt into the agent:</p>
+<div class="highlight"><pre><span></span><code>Install slimctl, the SLIM CLI, on this machine.
+- macOS: run `brew tap agntcy/slim https://github.com/agntcy/slim.git`, then `brew install slimctl`.
+  Before you run `brew trust --tap agntcy/slim`, ask me to approve it.
+- Windows: run `winget install AGNTCY.slimctl`.
+- Linux: run `curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | bash`.
+  If the install directory is not on my PATH, tell me.
+When the install is done, run `slimctl version` and show me the output.
+</code></pre></div>
+<div class="admonition warning">
+<p class="admonition-title">Trust is your decision</p>
+<p><code>brew trust</code> tells Homebrew that it can load code from a third-party tap. Do not let the agent run it without your approval.</p>
+</div>
+<p>The steps to start the prompt are different in each agent:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="2:5"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><input id="__tabbed_2_3" name="__tabbed_2" type="radio" /><input id="__tabbed_2_4" name="__tabbed_2" type="radio" /><input id="__tabbed_2_5" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">Claude Code</label><label for="__tabbed_2_2">Cursor</label><label for="__tabbed_2_3">Codex CLI</label><label for="__tabbed_2_4">Gemini CLI</label><label for="__tabbed_2_5">Other agents</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<p>Paste the prompt in a Claude Code session. Claude Code asks for your permission before it runs each shell command.</p>
+<p>To skip the agent and run a command yourself, start the line with <code>!</code>:</p>
+<div class="highlight"><pre><span></span><code>! brew install slimctl
+</code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="nb">Invoke-WebRequest</span> <span class="n">-Uri</span> <span class="s2">&quot;https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-arm64.zip&quot;</span> <span class="n">-OutFile</span> <span class="s2">&quot;slimctl.zip&quot;</span>
-<span class="nb">Expand-Archive</span> <span class="n">-Path</span> <span class="s2">&quot;slimctl.zip&quot;</span> <span class="n">-DestinationPath</span> <span class="s2">&quot;.&quot;</span>
-
-<span class="c"># Move to a directory in your PATH (e.g., C:\Program Files\slimctl\)</span>
-</code></pre></div>
-<p>Alternatively, download directly from the <a href="https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-arm64.zip">releases page</a>.</p>
+<p>Install the plugin. The <code>slimctl</code> plugin gives Cursor an <code>install-slimctl</code> skill. The skill knows the correct install steps for your platform.</p>
+<ol>
+<li>Open the Plugins panel: <strong>Customize</strong> in the sidebar, or <strong>Settings &gt; Plugins</strong> in some versions.</li>
+<li>Add a marketplace from a GitHub repository: <code>github.com/agntcy/slim</code>.</li>
+<li>Install the <code>slimctl</code> plugin from the new marketplace.</li>
+<li>In the Agent chat, type: <code>Install slimctl</code>.</li>
+</ol>
+<p>Cursor asks you to approve each terminal command before it runs. The skill asks for your approval before <code>brew trust</code>.</p>
+</div>
+<div class="tabbed-block">
+<p>Paste the prompt in a Codex CLI session. Codex asks you to approve commands, based on your approval mode.</p>
+</div>
+<div class="tabbed-block">
+<p>Paste the prompt in a Gemini CLI session. Gemini CLI asks you to confirm each shell command.</p>
+<p>To run a command yourself, type <code>!</code> to switch to shell mode.</p>
+</div>
+<div class="tabbed-block">
+<p>Paste the prompt in any agent that can run shell commands. If your agent cannot run commands, copy the <a href="#install">install commands</a> for your platform and run them yourself.</p>
 </div>
 </div>
 </div>
-<h2 id="homebrew-macos">Homebrew (macOS)</h2>
-<div class="highlight"><pre><span></span><code>brew<span class="w"> </span>tap<span class="w"> </span>agntcy/slim<span class="w"> </span>https://github.com/agntcy/slim.git
-brew<span class="w"> </span>install<span class="w"> </span>slimctl
-</code></pre></div>
 <h2 id="building-from-source">Building from Source</h2>
 <p><strong>Prerequisites</strong>: <a href="https://rustup.rs/">Rust toolchain</a> (the workspace pins a specific version via <code>rust-toolchain.toml</code>)</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># From repository root</span>
