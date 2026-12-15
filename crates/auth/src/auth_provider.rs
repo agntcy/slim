@@ -427,6 +427,18 @@ impl Verifier for AuthVerifier {
     ) -> Result<(), AuthError> {
         dispatch_verifier!(self, v => v.verify_key_binding(token, public_key))
     }
+
+    fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+        dispatch_verifier!(self, v => v.get_member_subject(token))
+    }
+
+    fn verify_member_key_binding(
+        &self,
+        token: impl AsRef<str>,
+        public_key: &[u8],
+    ) -> Result<(), AuthError> {
+        dispatch_verifier!(self, v => v.verify_member_key_binding(token, public_key))
+    }
 }
 
 /// Convenience constructors and utility methods for [`AuthProvider`]

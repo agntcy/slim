@@ -172,6 +172,34 @@ pub trait Verifier {
         public_key: &[u8],
     ) -> Result<(), AuthError>;
 
+    /// [`Verifier::get_subject`] for a credential a group admitted earlier and still holds
+    /// as a leaf of its tree.
+    ///
+    /// MLS asks for the identity of every leaf when a member is added, when a message
+    /// is decrypted and when a member joins, for as long as the group lives, and a group
+    /// outlives the token its members joined with. A verifier that rejects expired tokens
+    /// may accept an expired one here, as long as the token is otherwise valid (signature,
+    /// issuer). The credential was checked with [`Verifier::verify_key_binding`] when the
+    /// member was admitted.
+    ///
+    /// The default is [`Verifier::get_subject`], which keeps expiry enforced.
+    fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+        self.get_subject(token)
+    }
+
+    /// [`Verifier::verify_key_binding`] for a credential that is in the tree of a group
+    /// a new member joins, which the joiner checks leaf by leaf. A verifier may accept
+    /// an expired token here, as it may in [`Verifier::get_member_subject`].
+    ///
+    /// The default is [`Verifier::verify_key_binding`], which keeps expiry enforced.
+    fn verify_member_key_binding(
+        &self,
+        token: impl AsRef<str>,
+        public_key: &[u8],
+    ) -> Result<(), AuthError> {
+        self.verify_key_binding(token, public_key)
+    }
+
     /// Verifies the token and returns the public key its holder signs control messages
     /// with, as raw bytes in the encoding of the MLS signature keys. The session layer
     /// checks the signature of a control message with this key.

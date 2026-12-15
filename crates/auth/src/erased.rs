@@ -79,6 +79,16 @@ pub trait ErasedVerifier: Send + Sync {
     async fn public_key(&self, token: &str) -> Result<Vec<u8>, AuthError>;
     fn subject(&self, token: &str) -> Result<String, AuthError>;
     fn key_binding(&self, token: &str, public_key: &[u8]) -> Result<(), AuthError>;
+
+    /// [`Verifier::get_member_subject`]. Defaults to [`ErasedVerifier::subject`].
+    fn member_subject(&self, token: &str) -> Result<String, AuthError> {
+        self.subject(token)
+    }
+
+    /// [`Verifier::verify_member_key_binding`]. Defaults to [`ErasedVerifier::key_binding`].
+    fn member_key_binding(&self, token: &str, public_key: &[u8]) -> Result<(), AuthError> {
+        self.key_binding(token, public_key)
+    }
 }
 
 /// Owns a [`TokenProvider`]; see the module documentation.
@@ -202,6 +212,16 @@ where
     fn key_binding(&self, token: &str, public_key: &[u8]) -> Result<(), AuthError> {
         self.inner.load().verify_key_binding(token, public_key)
     }
+
+    fn member_subject(&self, token: &str) -> Result<String, AuthError> {
+        self.inner.load().get_member_subject(token)
+    }
+
+    fn member_key_binding(&self, token: &str, public_key: &[u8]) -> Result<(), AuthError> {
+        self.inner
+            .load()
+            .verify_member_key_binding(token, public_key)
+    }
 }
 
 /// Lets the shared `dispatch_verifier!` arms in `auth_provider.rs` treat the erased handle
@@ -239,6 +259,18 @@ impl Verifier for Arc<dyn ErasedVerifier> {
         public_key: &[u8],
     ) -> Result<(), AuthError> {
         self.key_binding(token.as_ref(), public_key)
+    }
+
+    fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+        self.member_subject(token.as_ref())
+    }
+
+    fn verify_member_key_binding(
+        &self,
+        token: impl AsRef<str>,
+        public_key: &[u8],
+    ) -> Result<(), AuthError> {
+        self.member_key_binding(token.as_ref(), public_key)
     }
 }
 
