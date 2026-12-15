@@ -367,6 +367,7 @@ dependencies = [
  "mls-rs-core",
  "mls-rs-crypto-awslc",
  "mls-rs-crypto-webcrypto",
+ "parking_lot 0.13.0",
  "serde",
  "serde_json",
  "tempfile",
