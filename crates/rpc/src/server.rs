@@ -450,6 +450,7 @@ async fn run_session_demux(
                     tracing::warn!(%name, "Participant disconnected, closing session");
                     break;
                 }
+                Err(SessionError::DecryptionFailed { .. }) => continue,
                 Err(e) => {
                     tracing::debug!(error = %e, "Session closed by peer");
                     break;

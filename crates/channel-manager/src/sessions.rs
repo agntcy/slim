@@ -191,6 +191,7 @@ fn handle_session_error(channel_name: &str, error: &SessionError) -> bool {
             // Timeout — continue listening
             true
         }
+        SessionError::DecryptionFailed { .. } => true,
         _ => {
             // Fatal session error — stop the monitor
             error!(
