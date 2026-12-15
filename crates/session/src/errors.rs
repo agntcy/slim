@@ -83,6 +83,16 @@ pub enum SessionError {
     // Cryptography (MLS)
     #[error("mls operation error")]
     MlsOp(#[from] MlsError),
+    /// A data message was dropped because it could not be decrypted or
+    /// authenticated. The application gets this in place of the message; the
+    /// session stays open.
+    #[error("message {message_id} from {sender} could not be decrypted")]
+    DecryptionFailed {
+        sender: Box<ProtoName>,
+        message_id: u32,
+        #[source]
+        cause: Box<SessionError>,
+    },
 
     // Persistence / restore
     #[error("persistence store error")]

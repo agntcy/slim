@@ -26,7 +26,7 @@ use crate::name_id;
 use crate::{
     common::{MessageDirection, SessionMessage, SessionOutput},
     errors::SessionError,
-    mls_state::{MlsModeratorState, MlsState},
+    mls_state::{MlsModeratorState, MlsState, decryption_failure},
     moderator_task::{
         AddParticipant, ModeratorTask, NotifyParticipants, RejoinParticipant, RemoveParticipant,
         TaskUpdate,
@@ -230,8 +230,10 @@ where
 
                     if direction == MessageDirection::North
                         && let Some(mls_state) = &mut self.mls_state
+                        && let Err(err) =
+                            maybe_await!(mls_state.common.process_message(&mut message, direction))
                     {
-                        maybe_await!(mls_state.common.process_message(&mut message, direction))?;
+                        return Ok(decryption_failure(&message, err));
                     }
 
                     let inner_output = self

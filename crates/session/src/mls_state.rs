@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 
 // Third-party crates
-use tracing::{debug, error, trace};
+use tracing::{debug, error, trace, warn};
 
 use slim_auth::identity_binding::IdentityBinding;
 use slim_auth::traits::{TokenProvider, Verifier};
@@ -346,6 +346,26 @@ pub(crate) fn build_aad(msg: &Message) -> Vec<u8> {
     };
 
     aad.encode_to_vec()
+}
+
+/// The output for a data message that could not be decrypted or authenticated:
+/// the message is dropped, so the peer gets no ack, and the application is told.
+pub(crate) fn decryption_failure(msg: &Message, err: SessionError) -> SessionOutput {
+    let sender = msg.get_source();
+    let message_id = msg.get_session_header().get_message_id();
+    let mut chain = err.to_string();
+    let mut cause = std::error::Error::source(&err);
+    while let Some(c) = cause {
+        chain.push_str(": ");
+        chain.push_str(&c.to_string());
+        cause = c.source();
+    }
+    warn!(%sender, message_id, error = %chain, "dropping a message that could not be decrypted");
+    SessionOutput::to_app(Err(SessionError::DecryptionFailed {
+        sender: Box::new(sender),
+        message_id,
+        cause: Box::new(err),
+    }))
 }
 
 /// Async MLS state operations (sync on native via `is_sync`, async on wasm32).
