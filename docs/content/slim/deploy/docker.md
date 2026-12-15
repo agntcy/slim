@@ -49,7 +49,7 @@ Run the SLIM node:
 docker run -it \
     -v ./config.yaml:/config.yaml \
     -p 46357:46357 \
-    ghcr.io/agntcy/slim:3.4.6 /slim --config /config.yaml
+    ghcr.io/agntcy/slim:3.5.2 /slim --config /config.yaml
 ```
 
 SDK applications on the host connect to `http://127.0.0.1:46357`.
@@ -161,7 +161,7 @@ docker run -it \
     -v ./controller-config.yaml:/config.yaml \
     -v ./db:/db \
     -p 50051:50051 -p 50052:50052 \
-    ghcr.io/agntcy/slim/control-plane:3.4.6 \
+    ghcr.io/agntcy/slim/control-plane:3.5.2 \
     --config /config.yaml
 ```
 
