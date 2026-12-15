@@ -62,7 +62,9 @@ Start with [Connecting to SLIM](./tutorials/tutorial-connect.md).
 ### Session Configuration
 
 ```typescript
-const sessionConfig: slimBindings.SessionConfig = {
+import slimBindings, { type SessionConfig } from '@agntcy/slim-bindings';
+
+const sessionConfig: SessionConfig = {
   sessionType: slimBindings.SessionType.PointToPoint,
   metadata: new Map(),
   mlsSettings: { headerIntegrityValidationPercent: 100 },
@@ -71,7 +73,19 @@ const sessionConfig: slimBindings.SessionConfig = {
 const session = await app.createSessionAndWaitAsync(sessionConfig, remoteName);
 ```
 
-Annotate the object as `SessionConfig` rather than leaving it inferred — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, `maxRetries` and `interval` fall back to the SLIM defaults, and omitting `mlsSettings` disables MLS.
+Annotate the object as `SessionConfig` rather than leaving it inferred — that is what catches an unknown field, which is otherwise accepted and silently ignored. `metadata` is required, omitting `maxRetries` or `interval` gives fire-and-forget delivery (no acknowledgements, no retransmission), and omitting `mlsSettings` disables MLS. The type comes from a named import: the default export is a value, so `slimBindings.SessionConfig` is not a type.
+
+## App Identity
+
+An app is created with one of three identities, described in [Creating an App](./tutorials/tutorial-app.md#other-app-identities).
+
+| Identity | Call on `Service` |
+|---|---|
+| Shared secret (development only) | `createAppWithSecret(name, secret)` |
+| `did:key` | `createAppWithDidKeyAsync(name, privateKeyPem, trustedKeys, direction)` |
+| Custom (`IdentityProvider` and `IdentityVerifier`) | `createAppWithCustomIdentityAsync(name, provider, verifier, direction)` |
+
+The did:key and custom calls return a `Promise`; the variants without `Async` block the event loop until the app is created. `App` has matching constructors (`App.newWithDidKeyAsync`, `App.newWithCustomIdentityAsync`). `didKeyOfPrivateKey(privateKeyPem)` returns an app's `did:key`, and `generateSignatureKeys()` creates a key pair for a custom `IdentityProvider`.
 
 ## Transport Authentication
 
@@ -128,18 +142,16 @@ await service.runServerAsync(config);
     "type": "oidc",
     "issuer_url": "https://auth.example.com",
     "client_id": "my-client",
-    "client_secret": "s3cr3t",
-    "audience": "slim",
-    "policy": { "cel": "\"admin\" in claims.groups" }
+    "client_secret": "s3cr3t"
   }
 }
 ```
 
-The schema matches the [client configuration schema](https://github.com/agntcy/slim/blob/slim-v2.0.0/crates/config/src/schema/client-config.schema.json) in the slim repository.
+The format follows the [client configuration schema](https://github.com/agntcy/slim/blob/main/crates/config/src/schema/client-config.schema.json) in the slim repository. The generated schema does not yet list the `oidc` auth type; its field names follow [`crates/config/src/client.rs`](https://github.com/agntcy/slim/blob/main/crates/config/src/client.rs) and [`crates/config/src/auth/oidc.rs`](https://github.com/agntcy/slim/blob/main/crates/config/src/auth/oidc.rs).
 
 ## SLIMRPC
 
-The Node.js SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the `protoc-gen-slimrpc-node` plugin and add it to your `buf.gen.yaml` alongside the standard protobuf-es plugin. See the [SLIMRPC Compiler](./slimrpc/compiler.md) and the [Serving](./tutorials/slimrpc/tutorial-serve.md) and [Client](./tutorials/slimrpc/tutorial-client.md) tutorials.
+The Node.js SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the `protoc-gen-slimrpc-node` plugin and add it to your `buf.gen.yaml` alongside the standard protobuf-es plugin. The generated code needs the protobuf-es runtime in your project: `npm install @bufbuild/protobuf` (v2). See the [SLIMRPC Compiler](./slimrpc/compiler.md) and the [Serving](./tutorials/slimrpc/tutorial-serve.md) and [Client](./tutorials/slimrpc/tutorial-client.md) tutorials.
 
 ## Examples
 
@@ -174,9 +186,12 @@ task example:slimrpc:client
 |---|---|---|
 | Linux | x86_64 | Supported |
 | Linux | aarch64 | Supported |
+| Linux (musl) | x86_64 | Supported |
+| Linux (musl) | aarch64 | Supported |
 | macOS | x86_64 | Supported |
 | macOS | aarch64 (Apple Silicon) | Supported |
 | Windows | x86_64 | Supported |
+| Windows | aarch64 | Supported |
 
 If install fails with a native-load error, your platform/version combination may not have a published binary yet. Build from source or check the [node README](https://github.com/agntcy/slim-bindings/blob/main/node/README_dev.md) for maintainer instructions.
 

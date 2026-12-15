@@ -81,7 +81,7 @@
 //!     &base_name,
 //!     AuthProvider::shared_secret(secret.clone()),
 //!     AuthVerifier::shared_secret(secret),
-//! )?;
+//! ).await?;
 //!
 //! // Register a handler and run the server
 //! let server = Server::new(Arc::new(app), base_name, notification_rx);
@@ -129,6 +129,7 @@ pub fn build_method_subscription_name(
     Name::from_strings([c0, c1, &app_with_method])
 }
 
+mod call_queue;
 mod channel;
 mod codec;
 mod context;
@@ -160,6 +161,7 @@ where
     get_runtime().spawn(future)
 }
 
+pub use call_queue::{CALL_QUEUE_LEN, CallQueueRx};
 pub use channel::{Channel, MessageContext, MulticastItem, VerifiedMulticastItem};
 pub use codec::{Codec, Decoder, Encoder};
 pub use context::{Context, Metadata, SessionContext};

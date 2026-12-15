@@ -136,10 +136,12 @@ pub struct SessionConfig {
     /// Session type (PointToPoint or Group)
     pub session_type: SessionType,
 
-    /// Maximum number of retries for message transmission (None = use default)
+    /// Maximum number of retries for message transmission. If this or `interval`
+    /// is None, messages are sent fire-and-forget (no acks, no retransmission).
     pub max_retries: Option<u32>,
 
-    /// Interval between retries in milliseconds (None = use default)
+    /// Interval between retries in milliseconds. If this or `max_retries` is
+    /// None, messages are sent fire-and-forget (no acks, no retransmission).
     pub interval: Option<std::time::Duration>,
 
     /// Custom metadata key-value pairs for the session
