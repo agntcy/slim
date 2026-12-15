@@ -64,59 +64,68 @@ Install `slimctl` with Homebrew on macOS, WinGet on Windows, and the install scr
     winget install AGNTCY.slimctl
     ```
 
-## Install from an AI Coding Agent
+## Add slimctl to Your Agent Harness
 
-You can ask an AI coding agent to install `slimctl` for you. The agent must have access to a shell on your machine. Paste this prompt into the agent:
+You can add `slimctl` to your agent harness, such as Claude Code, Cursor, Codex CLI, or Gemini CLI. `slimctl` is available as a plugin for each of these tools. The plugin adds one skill, `install-slimctl`. With this skill, your agent knows how to install and check `slimctl` on your system.
 
-```text
-Install slimctl, the SLIM CLI, on this machine.
-- macOS: run `brew tap agntcy/slim https://github.com/agntcy/slim.git`, then `brew install slimctl`.
-  Before you run `brew trust --tap agntcy/slim`, ask me to approve it.
-- Windows: run `winget install AGNTCY.slimctl`.
-- Linux: run `curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | bash`.
-  If the install directory is not on my PATH, tell me.
-When the install is done, run `slimctl version` and show me the output.
-```
+After you add the plugin, ask the agent to install `slimctl`. The agent uses the same methods as above: Homebrew on macOS, WinGet on Windows, and the install script on Linux. When the install is done, it runs `slimctl version` to check it.
 
-!!! warning "Trust is your decision"
-    `brew trust` tells Homebrew that it can load code from a third-party tap. Do not let the agent run it without your approval.
-
-The steps to start the prompt are different in each agent:
+The agent runs shell commands on your machine, so it asks for your approval first. This includes `brew trust`, which lets Homebrew load code from a third-party tap. Read each command before you approve it.
 
 === "Claude Code"
 
-    Paste the prompt in a Claude Code session. Claude Code asks for your permission before it runs each shell command.
+    1. In the terminal, add the marketplace and install the plugin:
 
-    To skip the agent and run a command yourself, start the line with `!`:
+        ```bash
+        claude plugin marketplace add agntcy/slim
+        claude plugin install slimctl@agntcy-slim
+        ```
 
-    ```text
-    ! brew install slimctl
-    ```
+        You can also do this in a Claude Code session with `/plugin`.
+
+    2. In a Claude Code session, type: `Install slimctl`.
+
+    Claude Code asks for your permission before it runs each shell command.
 
 === "Cursor"
-
-    Install the plugin. The `slimctl` plugin gives Cursor an `install-slimctl` skill. The skill knows the correct install steps for your platform.
 
     1. Open the Plugins panel: **Customize** in the sidebar, or **Settings > Plugins** in some versions.
     2. Add a marketplace from a GitHub repository: `github.com/agntcy/slim`.
     3. Install the `slimctl` plugin from the new marketplace.
     4. In the Agent chat, type: `Install slimctl`.
 
-    Cursor asks you to approve each terminal command before it runs. The skill asks for your approval before `brew trust`.
+    Cursor asks you to approve each terminal command before it runs.
 
 === "Codex CLI"
 
-    Paste the prompt in a Codex CLI session. Codex asks you to approve commands, based on your approval mode.
+    1. In the terminal, add the marketplace and install the plugin:
+
+        ```bash
+        codex plugin marketplace add agntcy/slim
+        codex plugin add slimctl@agntcy-slim
+        ```
+
+        You can also install the plugin from the `/plugins` browser in a Codex session.
+
+    2. Start a new Codex session. Then type: `Install slimctl`.
+
+    Codex asks you to approve commands, based on your approval mode.
 
 === "Gemini CLI"
 
-    Paste the prompt in a Gemini CLI session. Gemini CLI asks you to confirm each shell command.
+    Gemini CLI uses extensions instead of plugins. The `slimctl` extension adds the same `install-slimctl` skill.
 
-    To run a command yourself, type `!` to switch to shell mode.
+    1. In the terminal, install the extension:
 
-=== "Other agents"
+        ```bash
+        gemini extensions install https://github.com/agntcy/slim
+        ```
 
-    Paste the prompt in any agent that can run shell commands. If your agent cannot run commands, copy the [install commands](#install) for your platform and run them yourself.
+        Gemini CLI copies the whole repository, so the install is large.
+
+    2. Start a new Gemini CLI session. Then type: `Install slimctl`.
+
+    Gemini CLI asks you to confirm each shell command.
 
 ## Building from Source
 
