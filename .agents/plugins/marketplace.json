@@ -1,0 +1,20 @@
+{
+  "name": "agntcy-slim",
+  "interface": {
+    "displayName": "AGNTCY SLIM"
+  },
+  "plugins": [
+    {
+      "name": "slimctl",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
