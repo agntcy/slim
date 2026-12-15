@@ -1,0 +1,28 @@
+{
+  "name": "slimctl",
+  "displayName": "SLIM CLI (slimctl)",
+  "version": "1.0.0",
+  "description": "Install and verify slimctl, the SLIM CLI, from Cursor. Uses Homebrew on macOS, WinGet on Windows, and the GitHub release binary on Linux.",
+  "author": {
+    "name": "AGNTCY Contributors",
+    "email": "plugins@agntcy.org"
+  },
+  "publisher": "AGNTCY",
+  "homepage": "https://github.com/agntcy/slim",
+  "repository": "https://github.com/agntcy/slim",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agntcy",
+    "slim",
+    "slimctl",
+    "messaging",
+    "agents"
+  ],
+  "category": "developer-tools",
+  "tags": [
+    "slim",
+    "cli",
+    "install"
+  ],
+  "skills": "./skills/"
+}

@@ -12,7 +12,7 @@
 
 ## In This Section
 
-- [Installation](./install.md) — Download pre-built binaries, install via Homebrew, or build from source
+- [Installation](./install.md) — Install via Homebrew (macOS) or WinGet (Windows), download the Linux binary, or build from source
 - [Command Reference](./reference/index.md) — Full reference for all `slimctl` commands and flags
 
 ## Related

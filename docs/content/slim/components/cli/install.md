@@ -2,47 +2,45 @@
 
 `slimctl` is a command-line tool for managing SLIM Nodes and Controllers. It supports local development, route management, connection monitoring, and direct node access.
 
-## Pre-built Binaries
+## Install
 
-Download the binary for your platform from the [GitHub releases page](https://github.com/agntcy/slim/releases).
+Install `slimctl` with Homebrew on macOS, WinGet on Windows, and the install script on Linux. If you cannot use the script, download the binary from the [GitHub releases page](https://github.com/agntcy/slim/releases).
 
-=== "macOS (Apple Silicon)"
-
-    ```bash
-    curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-arm64.tar.gz
-    tar -xzf slimctl-darwin-arm64.tar.gz
-    sudo mv slimctl /usr/local/bin/slimctl
-    sudo chmod +x /usr/local/bin/slimctl
-    ```
-
-    !!! warning "macOS Security"
-        You may need to allow the binary to run if blocked by Gatekeeper:
-
-        ```bash
-        sudo xattr -rd com.apple.quarantine /usr/local/bin/slimctl
-        ```
-
-        Alternatively, go to **System Settings > Privacy & Security** and allow the application when prompted.
-
-=== "macOS (Intel)"
+=== "macOS (Homebrew)"
 
     ```bash
-    curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-amd64.tar.gz
-    tar -xzf slimctl-darwin-amd64.tar.gz
-    sudo mv slimctl /usr/local/bin/slimctl
-    sudo chmod +x /usr/local/bin/slimctl
+    brew tap agntcy/slim https://github.com/agntcy/slim.git
+    brew trust --tap agntcy/slim
+    brew install slimctl
     ```
 
-    !!! warning "macOS Security"
-        You may need to allow the binary to run if blocked by Gatekeeper:
+=== "Linux / macOS (install script)"
 
-        ```bash
-        sudo xattr -rd com.apple.quarantine /usr/local/bin/slimctl
-        ```
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | bash
+    ```
 
-        Alternatively, go to **System Settings > Privacy & Security** and allow the application when prompted.
+    The script installs the latest release for your OS and CPU (Linux and macOS, AMD64 and ARM64). On Linux, it selects the `gnu` or `musl` build for you. It puts `slimctl` in `/usr/local/bin` when you run it as root. Otherwise, it uses `~/.local/bin`. Make sure that directory is on your `PATH`.
 
-=== "Linux (AMD64)"
+    To change the install, set a variable on the `bash` side of the pipe:
+
+    | Variable | Effect |
+    | --- | --- |
+    | `SLIMCTL_VERSION` | Install a specific version, for example `3.5.2`. |
+    | `SLIMCTL_INSTALL_DIR` | Install to this directory. |
+    | `SLIMCTL_LIBC` | Set to `musl` to force the musl build. |
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | SLIMCTL_VERSION=3.5.2 bash
+    ```
+
+    !!! note "Put the variable before `bash`"
+        A variable placed before `curl` does not reach the script. The script then ignores it.
+
+    !!! tip "macOS"
+        On macOS, use Homebrew. Do not install with both methods, or you will have two copies of `slimctl`.
+
+=== "Linux (AMD64, manual)"
 
     ```bash
     curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-amd64-gnu.tar.gz
@@ -51,7 +49,7 @@ Download the binary for your platform from the [GitHub releases page](https://gi
     sudo chmod +x /usr/local/bin/slimctl
     ```
 
-=== "Linux (ARM64)"
+=== "Linux (ARM64, manual)"
 
     ```bash
     curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-arm64-gnu.tar.gz
@@ -60,34 +58,74 @@ Download the binary for your platform from the [GitHub releases page](https://gi
     sudo chmod +x /usr/local/bin/slimctl
     ```
 
-=== "Windows (AMD64)"
+=== "Windows (WinGet)"
 
     ```powershell
-    Invoke-WebRequest -Uri "https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip" -OutFile "slimctl.zip"
-    Expand-Archive -Path "slimctl.zip" -DestinationPath "."
-
-    # Move to a directory in your PATH (e.g., C:\Program Files\slimctl\)
+    winget install AGNTCY.slimctl
     ```
 
-    Alternatively, download directly from the [releases page](https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip).
+## Add slimctl to Your Agent Harness
 
-=== "Windows (ARM64)"
+You can add `slimctl` to your agent harness, such as Claude Code, Cursor, Codex CLI, or Gemini CLI. `slimctl` is available as a plugin for each of these tools. The plugin adds one skill, `install-slimctl`. With this skill, your agent knows how to install and check `slimctl` on your system.
 
-    ```powershell
-    Invoke-WebRequest -Uri "https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-arm64.zip" -OutFile "slimctl.zip"
-    Expand-Archive -Path "slimctl.zip" -DestinationPath "."
+After you add the plugin, ask the agent to install `slimctl`. The agent uses the same methods as above: Homebrew on macOS, WinGet on Windows, and the install script on Linux. When the install is done, it runs `slimctl version` to check it.
 
-    # Move to a directory in your PATH (e.g., C:\Program Files\slimctl\)
-    ```
+The agent runs shell commands on your machine, so it asks for your approval first. This includes `brew trust`, which lets Homebrew load code from a third-party tap. Read each command before you approve it.
 
-    Alternatively, download directly from the [releases page](https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-arm64.zip).
+=== "Claude Code"
 
-## Homebrew (macOS)
+    1. In the terminal, add the marketplace and install the plugin:
 
-```bash
-brew tap agntcy/slim https://github.com/agntcy/slim.git
-brew install slimctl
-```
+        ```bash
+        claude plugin marketplace add agntcy/slim
+        claude plugin install slimctl@agntcy-slim
+        ```
+
+        You can also do this in a Claude Code session with `/plugin`.
+
+    2. In a Claude Code session, type: `Install slimctl`.
+
+    Claude Code asks for your permission before it runs each shell command.
+
+=== "Cursor"
+
+    1. Open the Plugins panel: **Customize** in the sidebar, or **Settings > Plugins** in some versions.
+    2. Add a marketplace from a GitHub repository: `github.com/agntcy/slim`.
+    3. Install the `slimctl` plugin from the new marketplace.
+    4. In the Agent chat, type: `Install slimctl`.
+
+    Cursor asks you to approve each terminal command before it runs.
+
+=== "Codex CLI"
+
+    1. In the terminal, add the marketplace and install the plugin:
+
+        ```bash
+        codex plugin marketplace add agntcy/slim
+        codex plugin add slimctl@agntcy-slim
+        ```
+
+        You can also install the plugin from the `/plugins` browser in a Codex session.
+
+    2. Start a new Codex session. Then type: `Install slimctl`.
+
+    Codex asks you to approve commands, based on your approval mode.
+
+=== "Gemini CLI"
+
+    Gemini CLI uses extensions instead of plugins. The `slimctl` extension adds the same `install-slimctl` skill.
+
+    1. In the terminal, install the extension:
+
+        ```bash
+        gemini extensions install https://github.com/agntcy/slim
+        ```
+
+        Gemini CLI copies the whole repository, so the install is large.
+
+    2. Start a new Gemini CLI session. Then type: `Install slimctl`.
+
+    Gemini CLI asks you to confirm each shell command.
 
 ## Building from Source
 

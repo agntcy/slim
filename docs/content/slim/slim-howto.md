@@ -21,38 +21,19 @@ By the end of this guide you will have a SLIM node running locally and an applic
 
     ```bash
     brew tap agntcy/slim https://github.com/agntcy/slim.git
+    brew trust --tap agntcy/slim
     brew install slimctl
     ```
 
-=== "macOS (Apple Silicon)"
+=== "Linux (install script)"
 
     ```bash
-    curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-arm64.tar.gz
-    tar -xzf slimctl-darwin-arm64.tar.gz
-    sudo mv slimctl /usr/local/bin/
+    curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | bash
     ```
 
-    !!! note "Gatekeeper"
-        If macOS blocks the binary, run:
-        ```bash
-        sudo xattr -rd com.apple.quarantine /usr/local/bin/slimctl
-        ```
+    The script installs `slimctl` in `/usr/local/bin` when you run it as root. Otherwise, it uses `~/.local/bin`. Make sure that directory is on your `PATH`.
 
-=== "macOS (Intel)"
-
-    ```bash
-    curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-amd64.tar.gz
-    tar -xzf slimctl-darwin-amd64.tar.gz
-    sudo mv slimctl /usr/local/bin/
-    ```
-
-    !!! note "Gatekeeper"
-        If macOS blocks the binary, run:
-        ```bash
-        sudo xattr -rd com.apple.quarantine /usr/local/bin/slimctl
-        ```
-
-=== "Linux (AMD64)"
+=== "Linux (AMD64, manual)"
 
     ```bash
     curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-amd64-gnu.tar.gz
@@ -60,7 +41,7 @@ By the end of this guide you will have a SLIM node running locally and an applic
     sudo mv slimctl /usr/local/bin/
     ```
 
-=== "Linux (ARM64)"
+=== "Linux (ARM64, manual)"
 
     ```bash
     curl -LO https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-linux-arm64-gnu.tar.gz
@@ -68,9 +49,11 @@ By the end of this guide you will have a SLIM node running locally and an applic
     sudo mv slimctl /usr/local/bin/
     ```
 
-=== "Windows"
+=== "Windows (WinGet)"
 
-    Download the binary from the [GitHub releases page](https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-windows-amd64.zip) and add it to your `PATH`. See [CLI Installation](./components/cli/install.md) for full Windows instructions.
+    ```powershell
+    winget install AGNTCY.slimctl
+    ```
 
 Verify the install:
 
