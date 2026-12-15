@@ -1,0 +1,5 @@
+{
+  "name": "slimctl",
+  "version": "1.0.0",
+  "description": "Install and verify slimctl, the SLIM CLI, from Gemini CLI. Uses Homebrew on macOS, WinGet on Windows, and the install script on Linux."
+}

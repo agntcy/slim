@@ -1,0 +1,26 @@
+{
+  "name": "slimctl",
+  "description": "Install and verify slimctl, the SLIM CLI, from Codex. Uses Homebrew on macOS, WinGet on Windows, and the install script on Linux.",
+  "version": "1.0.0",
+  "skills": "./skills/",
+  "author": {
+    "name": "AGNTCY Contributors",
+    "email": "plugins@agntcy.org"
+  },
+  "homepage": "https://github.com/agntcy/slim",
+  "repository": "https://github.com/agntcy/slim",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agntcy",
+    "slim",
+    "slimctl",
+    "messaging",
+    "agents"
+  ],
+  "interface": {
+    "displayName": "SLIM CLI (slimctl)",
+    "shortDescription": "Install and verify slimctl, the SLIM CLI",
+    "developerName": "AGNTCY Contributors",
+    "websiteURL": "https://github.com/agntcy/slim"
+  }
+}
