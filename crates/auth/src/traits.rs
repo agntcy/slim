@@ -3,6 +3,8 @@
 
 //! Common traits for authentication mechanisms.
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -309,6 +311,11 @@ pub struct ExportedIdentity {
     pub signature_public_key: Vec<u8>,
 }
 
+/// The instant `secs` seconds after the Unix epoch, which is how tokens state their expiry.
+pub(crate) fn unix_time(secs: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(secs)
+}
+
 /// Trait for providing JWT claims
 #[trait_variant::make(Send)]
 pub trait TokenProvider {
@@ -397,6 +404,17 @@ pub trait TokenProvider {
     {
         let _ = identity;
         Ok(self)
+    }
+
+    /// When the token [`TokenProvider::get_token`] returns now stops being accepted, or `None`
+    /// if the provider does not know or its tokens do not lapse.
+    ///
+    /// A session asks this to renew the credential of a group member before the token it
+    /// carries lapses: a verifier that checks expiry rejects the member afterwards. The
+    /// default is `None`, which leaves the credential as it is, as for a long-lived
+    /// self-certifying identity such as a `did:key`.
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        None
     }
 }
 
@@ -616,6 +634,11 @@ mod tests {
         ) -> Result<(), AuthError> {
             Err(AuthError::MlsNotSupported)
         }
+    }
+
+    #[test]
+    fn a_provider_has_no_credential_expiry_by_default() {
+        assert_eq!(MinimalProvider.credential_expires_at(), None);
     }
 
     #[tokio::test]

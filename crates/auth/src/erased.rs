@@ -24,6 +24,7 @@
 //! implementation and one set of keys, the way the clones of a `SharedSecret` do.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use std::future::Future;
 
@@ -67,6 +68,7 @@ pub trait ErasedProvider: Send + Sync {
     fn export(&self) -> Result<Option<ExportedIdentity>, AuthError>;
     fn long_term_key(&self) -> Result<bool, AuthError>;
     fn restore(&self, identity: ExportedIdentity) -> Result<(), AuthError>;
+    fn expires_at(&self) -> Option<SystemTime>;
 }
 
 /// Object-safe view of a [`Verifier`]. Arguments are `&str` and claims are JSON values, since
@@ -161,6 +163,10 @@ where
         let restored = T::clone(&self.inner.load()).with_restored_identity(identity)?;
         self.inner.store(Arc::new(restored));
         Ok(())
+    }
+
+    fn expires_at(&self) -> Option<SystemTime> {
+        self.inner.load().credential_expires_at()
     }
 }
 
@@ -330,6 +336,45 @@ mod tests {
             self.state.write().restored = Some(identity.id);
             Ok(self)
         }
+    }
+
+    /// Reports a fixed credential expiry.
+    #[derive(Clone)]
+    struct Expiring(Option<SystemTime>);
+
+    impl TokenProvider for Expiring {
+        async fn initialize(&mut self) -> Result<(), AuthError> {
+            Ok(())
+        }
+        fn get_token(&self) -> Result<String, AuthError> {
+            Ok("tok".into())
+        }
+        fn get_id(&self) -> Result<String, AuthError> {
+            Ok("id".into())
+        }
+        async fn set_signature_keys(&mut self, _: Vec<u8>, _: Vec<u8>) -> Result<(), AuthError> {
+            Err(AuthError::MlsNotSupported)
+        }
+        fn credential_expires_at(&self) -> Option<SystemTime> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn credential_expiry_goes_through_a_custom_provider() {
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        assert_eq!(
+            AuthProvider::custom(Expiring(Some(at))).credential_expires_at(),
+            Some(at)
+        );
+        assert_eq!(
+            AuthProvider::custom(Expiring(None)).credential_expires_at(),
+            None
+        );
+        assert_eq!(
+            AuthProvider::custom(Provider::default()).credential_expires_at(),
+            None
+        );
     }
 
     #[derive(Clone, Default)]

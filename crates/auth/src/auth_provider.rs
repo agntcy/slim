@@ -66,6 +66,7 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -337,6 +338,19 @@ impl TokenProvider for AuthProvider {
             #[cfg(all(not(target_family = "windows"), not(target_arch = "wasm32")))]
             AuthProvider::Spire(spire) => spire.holds_long_term_signing_key(),
             AuthProvider::Custom(custom) => custom.long_term_key(),
+        }
+    }
+
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            AuthProvider::JwtSigner(signer) => signer.credential_expires_at(),
+            #[cfg(not(target_arch = "wasm32"))]
+            AuthProvider::StaticToken(provider) => provider.credential_expires_at(),
+            AuthProvider::SharedSecret(secret) => secret.credential_expires_at(),
+            #[cfg(all(not(target_family = "windows"), not(target_arch = "wasm32")))]
+            AuthProvider::Spire(spire) => spire.credential_expires_at(),
+            AuthProvider::Custom(custom) => custom.expires_at(),
         }
     }
 
@@ -614,6 +628,34 @@ mod tests {
             }
             _ => panic!("Expected SharedSecret variant"),
         }
+    }
+
+    #[test]
+    fn credential_expiry_goes_through_the_built_in_variants() {
+        let window = AuthProvider::shared_secret_from_str("test-id", TEST_SECRET).unwrap();
+        assert!(window.credential_expires_at().is_some());
+
+        let signer = AuthProvider::jwt_signer(
+            JwtBuilder::new()
+                .issuer("issuer")
+                .audience(&["audience"])
+                .subject("subject")
+                .private_key(&Key {
+                    algorithm: Algorithm::HS256,
+                    format: KeyFormat::Pem,
+                    key: KeyData::Data("secret".to_string()),
+                })
+                .token_duration(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap(),
+        );
+        let remaining = signer
+            .credential_expires_at()
+            .unwrap()
+            .duration_since(SystemTime::now())
+            .unwrap();
+        assert!(remaining <= std::time::Duration::from_secs(30));
+        assert!(remaining >= std::time::Duration::from_secs(28));
     }
 
     #[test]
