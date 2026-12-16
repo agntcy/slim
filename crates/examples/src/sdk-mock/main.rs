@@ -60,6 +60,7 @@ fn spawn_session_receiver(
                                     info!("received non-publish message");
                                 }
                             },
+                            Some(Err(slim_session::SessionError::DecryptionFailed { .. })) => {}
                             Some(Err(e)) => {
                                 info!(error = %e.chain(), "received message error");
                                 break;
