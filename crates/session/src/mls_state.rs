@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Standard library imports
-use std::collections::{BTreeMap, HashMap, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, VecDeque, btree_map::Entry};
 use std::num::NonZeroUsize;
 
 // Third-party crates
@@ -24,7 +24,7 @@ use crate::{
     runtime::maybe_await,
 };
 use prost::Message as _;
-use slim_datapath::api::ProtoName;
+use slim_datapath::api::{EncodedName, ProtoName};
 use slim_mls::{
     errors::MlsError,
     mls::{CommitMsg, KeyPackageMsg, Mls, MlsIdentity, ProposalMsg, WelcomeMsg},
@@ -159,6 +159,7 @@ where
         let welcome = &mls_payload.mls_content;
 
         self.group = self.mls.process_welcome(welcome).await?;
+        self.decryption_reports.new_epoch();
 
         Ok(())
     }
@@ -213,6 +214,7 @@ where
 
         // process the commit message
         self.mls.process_commit(&mls_payload.mls_content).await?;
+        self.decryption_reports.new_epoch();
 
         Ok(())
     }
@@ -355,59 +357,106 @@ pub(crate) fn build_aad(msg: &Message) -> Vec<u8> {
     aad.encode_to_vec()
 }
 
-/// How many (sender, message id) pairs stay remembered as already reported.
-const REPORTED_MESSAGES: NonZeroUsize = match NonZeroUsize::new(256) {
+/// How many senders keep a failure schedule of their own.
+const TRACKED_SENDERS: NonZeroUsize = match NonZeroUsize::new(64) {
     Some(n) => n,
     None => unreachable!(),
 };
 
-/// Decides which undecryptable messages the application hears of.
-///
-/// A message is reported once, however often it arrives: a retransmission fails
-/// again. Failures with no decrypted message in between are reported on a doubling
-/// schedule (the 1st, 2nd, 4th, 8th, ...), so a peer sending garbage costs the
-/// application and the log a few events, not one per message. It keeps no clock,
-/// which the wasm build does not have.
-#[derive(Debug)]
-pub(crate) struct DecryptionReports {
-    reported: LruCache<(ProtoName, u32), ()>,
+/// How many reported message ids are remembered per sender.
+const REPORTED_PER_SENDER: usize = 32;
+
+/// How much of a sender's name goes into a log line.
+const LOGGED_NAME_CHARS: usize = 96;
+
+/// A sender's name, escaped and cut short for a log line: it comes from a message
+/// that failed authentication, so it can hold anything.
+struct LoggedName<'a>(&'a ProtoName);
+
+impl std::fmt::Display for LoggedName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::fmt::Write as _;
+        let name = self.0.to_string();
+        for c in name
+            .chars()
+            .take(LOGGED_NAME_CHARS)
+            .flat_map(char::escape_debug)
+        {
+            f.write_char(c)?;
+        }
+        if name.chars().nth(LOGGED_NAME_CHARS).is_some() {
+            f.write_str("...")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct SenderReports {
+    reported: VecDeque<u32>,
     failures: u64,
     suppressed: u32,
+}
+
+/// Decides which undecryptable messages the application hears of.
+///
+/// Each sender has a schedule of its own, so one sender's garbage never uses up
+/// another's reports. A message is reported once, however often it arrives: a
+/// retransmission fails again. A sender's failures with no message of its own
+/// decrypted in between are reported on a doubling schedule (the 1st, 2nd, 4th,
+/// 8th, ...), so a peer sending garbage costs the application and the log a few
+/// events, not one per message. A decrypted message starts the schedule again but
+/// keeps the count of what was left out, reported with the next failure. Nothing
+/// here keeps a clock, which the wasm build does not have.
+///
+/// The sender is whatever the failed message claims: nothing authenticates it.
+#[derive(Debug)]
+pub(crate) struct DecryptionReports {
+    senders: LruCache<EncodedName, SenderReports>,
 }
 
 impl Default for DecryptionReports {
     fn default() -> Self {
         Self {
-            reported: LruCache::new(REPORTED_MESSAGES),
-            failures: 0,
-            suppressed: 0,
+            senders: LruCache::new(TRACKED_SENDERS),
         }
     }
 }
 
 impl DecryptionReports {
     /// `Some(n)` if this failure is to be reported, `n` being how many were left out
-    /// since the previous report.
-    fn admit(&mut self, sender: &ProtoName, message_id: u32) -> Option<u32> {
-        if self
-            .reported
-            .put((sender.clone(), message_id), ())
-            .is_some()
-        {
+    /// since the previous report from this sender.
+    fn admit(&mut self, sender: EncodedName, message_id: u32) -> Option<u32> {
+        let state = self
+            .senders
+            .get_or_insert_mut(sender, SenderReports::default);
+        if state.reported.contains(&message_id) {
             return None;
         }
-        self.failures = self.failures.saturating_add(1);
-        if self.failures.is_power_of_two() {
-            Some(std::mem::take(&mut self.suppressed))
-        } else {
-            self.suppressed = self.suppressed.saturating_add(1);
-            None
+        state.failures = state.failures.saturating_add(1);
+        if !state.failures.is_power_of_two() {
+            state.suppressed = state.suppressed.saturating_add(1);
+            return None;
+        }
+        if state.reported.len() == REPORTED_PER_SENDER {
+            state.reported.pop_front();
+        }
+        state.reported.push_back(message_id);
+        Some(std::mem::take(&mut state.suppressed))
+    }
+
+    fn decrypted(&mut self, sender: EncodedName) {
+        if let Some(state) = self.senders.peek_mut(&sender) {
+            state.failures = 0;
         }
     }
 
-    fn decrypted(&mut self) {
-        self.failures = 0;
-        self.suppressed = 0;
+    /// The group changed, so a member may have left and come back with message ids
+    /// starting over: a reported id no longer stands for the message seen before.
+    fn new_epoch(&mut self) {
+        for (_, state) in self.senders.iter_mut() {
+            state.reported.clear();
+        }
     }
 }
 
@@ -459,15 +508,20 @@ where
     /// The message is dropped, so the peer gets no ack. The application is told of it
     /// unless [`DecryptionReports`] holds it back.
     pub(crate) fn decryption_failure(&mut self, msg: &Message, err: SessionError) -> SessionOutput {
-        let sender = msg.get_source();
-        let message_id = msg.get_session_header().get_message_id();
-        let Some(suppressed) = self.decryption_reports.admit(&sender, message_id) else {
-            debug!(%sender, message_id, error = %error_chain(&err), "dropping a message that could not be decrypted");
+        let Some(source) = msg.get_slim_header().source.as_ref() else {
             return SessionOutput::new();
         };
-        warn!(%sender, message_id, suppressed, error = %error_chain(&err), "dropping a message that could not be decrypted");
+        let Some(key) = source.name else {
+            return SessionOutput::new();
+        };
+        let message_id = msg.get_session_header().get_message_id();
+        let Some(suppressed) = self.decryption_reports.admit(key, message_id) else {
+            debug!(sender = %LoggedName(source), message_id, error = %error_chain(&err), "dropping a message that could not be decrypted");
+            return SessionOutput::new();
+        };
+        warn!(sender = %LoggedName(source), message_id, suppressed, error = %error_chain(&err), "dropping a message that could not be decrypted");
         SessionOutput::to_app(Err(SessionError::DecryptionFailed {
-            sender: Box::new(sender),
+            sender: Box::new(source.clone()),
             message_id,
             suppressed,
             cause: Box::new(err),
@@ -581,7 +635,7 @@ where
             ApplicationPayload::new(&payload.payload_type, decrypted_payload.to_vec()).as_content(),
         );
         msg.insert_metadata(PEER_SUBJECT_KEY.to_string(), sub);
-        self.decryption_reports.decrypted();
+        self.decryption_reports.decrypted(msg.get_encoded_source());
         Ok(())
     }
 }
@@ -666,6 +720,7 @@ where
 
         // Propagate MlsError directly (will become SessionError::MlsOp via #[from])
         let ret = self.common.mls.add_member(payload.key_package()).await?;
+        self.common.decryption_reports.new_epoch();
 
         // add participant to the list
         self.participants
@@ -689,6 +744,7 @@ where
         };
 
         let ret = self.common.mls.remove_member(id).await?;
+        self.common.decryption_reports.new_epoch();
 
         // remove the participant from the list
         self.participants.remove(&name);
@@ -713,6 +769,7 @@ where
         };
 
         let ret = self.common.mls.rejoin_member(id, key_package).await?;
+        self.common.decryption_reports.new_epoch();
 
         // Update the participant's identity (may have changed with new key package)
         self.participants.insert(name.clone(), ret.member_identity);
@@ -1555,54 +1612,123 @@ mod tests {
         SessionError::MissingPayload { context: "test" }
     }
 
+    fn key(name: &ProtoName) -> EncodedName {
+        name.name.unwrap()
+    }
+
     #[test]
     fn a_failure_is_reported_once_however_often_it_arrives() {
         let mut reports = DecryptionReports::default();
-        let alice = test_name("alice").with_id(1);
+        let alice = key(&test_name("alice").with_id(1));
 
-        assert_eq!(reports.admit(&alice, 7), Some(0));
-        assert_eq!(reports.admit(&alice, 7), None);
-        assert_eq!(reports.admit(&alice, 7), None);
+        assert_eq!(reports.admit(alice, 7), Some(0));
+        assert_eq!(reports.admit(alice, 7), None);
+        assert_eq!(reports.admit(alice, 7), None);
         // the same id from another sender is another message
-        assert_eq!(reports.admit(&test_name("alice").with_id(2), 7), Some(0));
+        assert_eq!(
+            reports.admit(key(&test_name("alice").with_id(2)), 7),
+            Some(0)
+        );
     }
 
     #[test]
     fn failures_without_a_decrypted_message_are_reported_on_a_doubling_schedule() {
         let mut reports = DecryptionReports::default();
-        let alice = test_name("alice").with_id(1);
+        let alice = key(&test_name("alice").with_id(1));
 
         let reported: Vec<(u32, u32)> = (1..=9)
-            .filter_map(|id| reports.admit(&alice, id).map(|suppressed| (id, suppressed)))
+            .filter_map(|id| reports.admit(alice, id).map(|suppressed| (id, suppressed)))
             .collect();
 
         assert_eq!(reported, vec![(1, 0), (2, 0), (4, 1), (8, 3)]);
     }
 
     #[test]
-    fn a_decrypted_message_starts_the_schedule_again() {
+    fn a_decrypted_message_starts_the_schedule_again_and_keeps_the_count() {
         let mut reports = DecryptionReports::default();
-        let alice = test_name("alice").with_id(1);
+        let alice = key(&test_name("alice").with_id(1));
         for id in 1..=3 {
-            reports.admit(&alice, id);
+            reports.admit(alice, id);
         }
-        assert_eq!(reports.admit(&alice, 4), Some(1));
 
-        reports.decrypted();
+        reports.decrypted(alice);
 
-        assert_eq!(reports.admit(&alice, 5), Some(0));
+        // the failure left out before is counted with the next one reported
+        assert_eq!(reports.admit(alice, 5), Some(1));
+        assert_eq!(reports.admit(alice, 6), Some(0));
     }
 
     #[test]
-    fn the_messages_remembered_as_reported_are_bounded() {
+    fn one_senders_failures_do_not_use_up_another_senders_reports() {
         let mut reports = DecryptionReports::default();
-        let alice = test_name("alice").with_id(1);
+        let mallory = key(&test_name("mallory").with_id(1));
+        let alice = key(&test_name("alice").with_id(2));
 
-        for id in 0..(REPORTED_MESSAGES.get() as u32 + 50) {
-            reports.admit(&alice, id);
+        for id in 1..=1000 {
+            reports.admit(mallory, id);
         }
+        assert_eq!(reports.admit(alice, 1), Some(0));
+        assert_eq!(reports.admit(alice, 2), Some(0));
 
-        assert_eq!(reports.reported.len(), REPORTED_MESSAGES.get());
+        // a message decrypted from alice leaves mallory's schedule where it was
+        reports.decrypted(alice);
+        assert_eq!(reports.admit(mallory, 1001), None);
+    }
+
+    #[test]
+    fn a_message_left_out_is_not_remembered_as_reported() {
+        let mut reports = DecryptionReports::default();
+        let alice = key(&test_name("alice").with_id(1));
+        assert_eq!(reports.admit(alice, 1), Some(0));
+        assert_eq!(reports.admit(alice, 2), Some(0));
+        // an id claimed while the schedule holds failures back ...
+        assert_eq!(reports.admit(alice, 3), None);
+
+        // ... is still reported when its turn comes
+        assert_eq!(reports.admit(alice, 3), Some(1));
+    }
+
+    #[test]
+    fn a_member_coming_back_is_not_taken_for_its_earlier_self() {
+        let mut reports = DecryptionReports::default();
+        let alice = key(&test_name("alice").with_id(1));
+        assert_eq!(reports.admit(alice, 7), Some(0));
+        assert_eq!(reports.admit(alice, 7), None);
+
+        reports.new_epoch();
+
+        assert_eq!(reports.admit(alice, 7), Some(0));
+    }
+
+    #[test]
+    fn what_is_remembered_is_bounded() {
+        let mut reports = DecryptionReports::default();
+        let alice = key(&test_name("alice").with_id(1));
+        for id in 0..(REPORTED_PER_SENDER as u32 + 10) {
+            reports.admit(alice, id);
+            reports.decrypted(alice);
+        }
+        assert_eq!(
+            reports.senders.peek(&alice).unwrap().reported.len(),
+            REPORTED_PER_SENDER
+        );
+
+        for n in 0..(TRACKED_SENDERS.get() as u128 + 10) {
+            reports.admit(key(&test_name("peer").with_id(n + 10)), 1);
+        }
+        assert_eq!(reports.senders.len(), TRACKED_SENDERS.get());
+    }
+
+    #[test]
+    fn a_name_in_a_log_line_is_escaped_and_cut_short() {
+        let name = ProtoName::from_strings(["org\nforged line", &"x".repeat(5000), "c"]);
+
+        let logged = LoggedName(&name).to_string();
+
+        assert!(!logged.contains('\n'));
+        assert!(logged.contains("org\\nforged line"));
+        assert!(logged.ends_with("..."));
+        assert!(logged.len() < LOGGED_NAME_CHARS * 2 + 3);
     }
 
     #[tokio::test]
@@ -1640,6 +1766,31 @@ mod tests {
             .count();
 
         assert_eq!(reported, 10);
+    }
+
+    #[tokio::test]
+    async fn a_flood_from_one_sender_does_not_hide_another_senders_failure() {
+        let mut state = new_test_mls_state().await;
+        let mallory = test_name("mallory").with_id(1);
+        for id in 1..=1000 {
+            state.decryption_failure(&data_msg(&mallory, id), undecryptable());
+        }
+
+        let alice = state.decryption_failure(
+            &data_msg(&test_name("alice").with_id(2), 1),
+            undecryptable(),
+        );
+
+        assert!(matches!(
+            &alice.messages[..],
+            [OutboundMessage::ToApp(Err(
+                SessionError::DecryptionFailed {
+                    message_id: 1,
+                    suppressed: 0,
+                    ..
+                }
+            ))]
+        ));
     }
 
     #[tokio::test]
@@ -1696,15 +1847,130 @@ mod tests {
 
         let sender = test_name("alice").with_id(name_id::app_id(&alice_sub()));
         for id in 1..=3 {
-            bob.decryption_reports.admit(&sender, id);
+            bob.decryption_reports.admit(key(&sender), id);
         }
-        assert_eq!(bob.decryption_reports.failures, 3);
+        let failures = |bob: &MlsState<SharedSecret, SharedSecret>| {
+            bob.decryption_reports
+                .senders
+                .peek(&key(&sender))
+                .unwrap()
+                .failures
+        };
+        assert_eq!(failures(&bob), 3);
 
         let mut msg = data_msg(&sender, 10);
         alice.encrypt_message(&mut msg).unwrap();
         bob.decrypt_message(&mut msg).unwrap();
 
-        assert_eq!(bob.decryption_reports.failures, 0);
+        assert_eq!(failures(&bob), 0);
+    }
+
+    #[tokio::test]
+    async fn each_way_a_message_can_fail_in_a_group_is_reported_with_its_cause() {
+        let mut alice_mls = Mls::new(
+            SharedSecret::new("alice", TEST_VALID_SECRET).unwrap(),
+            SharedSecret::new("alice", TEST_VALID_SECRET).unwrap(),
+        );
+        let mut bob_mls = Mls::new(
+            SharedSecret::new("bob", TEST_VALID_SECRET).unwrap(),
+            SharedSecret::new("bob", TEST_VALID_SECRET).unwrap(),
+        );
+        alice_mls.initialize().await.unwrap();
+        bob_mls.initialize().await.unwrap();
+        alice_mls.create_group().unwrap();
+        let added = alice_mls
+            .add_member(&bob_mls.generate_key_package().unwrap())
+            .unwrap();
+        bob_mls.process_welcome(&added.welcome_message).unwrap();
+        let state = |mls| MlsState {
+            mls,
+            group: vec![],
+            last_mls_msg_id: 0,
+            stored_commits_proposals: BTreeMap::new(),
+            header_integrity_validation_percent: 100,
+            identity_binding: IdentityBinding::Enforce,
+            decryption_reports: Default::default(),
+        };
+        let (mut alice, mut bob) = (state(alice_mls), state(bob_mls));
+        let own_id = name_id::app_id(&alice_sub());
+
+        // Bytes that are not an MLS message.
+        let mut garbage = data_msg(&test_name("alice").with_id(own_id), 1);
+        garbage.set_payload(
+            ApplicationPayload::new("text", vec![0xde, 0xad, 0xbe, 0xef]).as_content(),
+        );
+
+        // A message whose header changed after it was encrypted.
+        let mut tampered = data_msg(&test_name("alice").with_id(own_id + 1), 2);
+        alice.encrypt_message(&mut tampered).unwrap();
+        tampered.get_session_header_mut().set_message_id(3);
+
+        // A message sent under a name id its MLS sender's identity does not derive.
+        let mut borrowed_name = data_msg(&test_name("alice").with_id(own_id + 2), 4);
+        alice.encrypt_message(&mut borrowed_name).unwrap();
+
+        for (mut msg, expected_id) in [(garbage, 1), (tampered, 3), (borrowed_name, 4)] {
+            let err = bob.decrypt_message(&mut msg).unwrap_err();
+            let output = bob.decryption_failure(&msg, err);
+
+            let [
+                OutboundMessage::ToApp(Err(SessionError::DecryptionFailed {
+                    message_id,
+                    cause,
+                    ..
+                })),
+            ] = &output.messages[..]
+            else {
+                panic!(
+                    "expected one DecryptionFailed, got {} messages",
+                    output.messages.len()
+                );
+            };
+            assert_eq!(*message_id, expected_id);
+            assert!(matches!(**cause, SessionError::MlsOp(_)), "{cause:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_commit_makes_the_reported_ids_forgotten() {
+        let new_mls = |leaf: &str| {
+            Mls::new(
+                SharedSecret::new(leaf, TEST_VALID_SECRET).unwrap(),
+                SharedSecret::new(leaf, TEST_VALID_SECRET).unwrap(),
+            )
+        };
+        let (mut alice, mut bob, mut carol) = (new_mls("alice"), new_mls("bob"), new_mls("carol"));
+        alice.initialize().await.unwrap();
+        bob.initialize().await.unwrap();
+        carol.initialize().await.unwrap();
+        alice.create_group().unwrap();
+        let added = alice
+            .add_member(&bob.generate_key_package().unwrap())
+            .unwrap();
+        bob.process_welcome(&added.welcome_message).unwrap();
+        let mut bob = MlsState {
+            mls: bob,
+            group: vec![],
+            last_mls_msg_id: 1,
+            stored_commits_proposals: BTreeMap::new(),
+            header_integrity_validation_percent: 100,
+            identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
+        };
+        let sender = key(&test_name("alice").with_id(1));
+        assert_eq!(bob.decryption_reports.admit(sender, 7), Some(0));
+        assert_eq!(bob.decryption_reports.admit(sender, 7), None);
+
+        let added = alice
+            .add_member(&carol.generate_key_package().unwrap())
+            .unwrap();
+        bob.process_commit_message(&MlsPayload {
+            commit_id: 2,
+            mls_content: added.commit_message,
+        })
+        .unwrap();
+
+        assert_eq!(bob.decryption_reports.admit(sender, 7), Some(0));
     }
 
     fn alice_sub() -> String {

@@ -87,9 +87,13 @@ pub enum SessionError {
     /// authenticated. The application gets this in place of the message; the
     /// session stays open.
     ///
-    /// Failures arriving without a decrypted message in between are reported on
-    /// a doubling schedule, and `suppressed` counts those left out since the
-    /// previous report.
+    /// Failures from one sender arriving without a message of its own decrypted
+    /// in between are reported on a doubling schedule, and `suppressed` counts
+    /// those left out since the previous report.
+    ///
+    /// `sender` and `message_id` are what the message claims: it failed
+    /// authentication, so neither is verified, and anyone able to publish to the
+    /// session can choose them.
     #[error("message {message_id} from {sender} could not be decrypted or authenticated")]
     DecryptionFailed {
         sender: Box<ProtoName>,

@@ -235,6 +235,7 @@ cfg_if::cfg_if! {
                                 break;
                             }
                         }
+                        Err(slim_bindings::SlimError::DecryptionFailed { .. }) => continue,
                         Err(e) => {
                             let error_msg = e.to_string().to_lowercase();
                             if error_msg.contains("timeout") {

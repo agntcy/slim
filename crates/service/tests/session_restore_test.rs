@@ -106,7 +106,12 @@ async fn create_persistent_app(
 /// Drive a session receiver, pushing every decrypted string payload into `sink`.
 fn collect_messages(ctx: slim_session::context::SessionContext, sink: Arc<Mutex<Vec<String>>>) {
     ctx.spawn_receiver(move |mut rx, _weak| async move {
-        while let Some(Ok(msg)) = rx.recv().await {
+        while let Some(received) = rx.recv().await {
+            let msg = match received {
+                Ok(msg) => msg,
+                Err(slim_session::SessionError::DecryptionFailed { .. }) => continue,
+                Err(_) => break,
+            };
             if let Some(slim_datapath::api::ProtoPublishType(publish)) = msg.message_type.as_ref()
                 && let Ok(payload) = publish.get_payload().as_application_payload()
                 && let Ok(text) = String::from_utf8(payload.blob.to_vec())

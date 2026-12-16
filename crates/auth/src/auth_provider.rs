@@ -879,4 +879,50 @@ mod tests {
             Err(AuthError::PublicKeyMismatch { .. })
         ));
     }
+
+    /// A `did:key` identity is a `VerifierJwt`: its member variants have to come out of
+    /// `AuthVerifier` as the `VerifierJwt` implements them.
+    #[test]
+    fn a_jwt_verifier_that_takes_lapsed_members_does_so_through_auth_verifier() {
+        use base64::Engine as _;
+        use jsonwebtoken::{EncodingKey, Header, encode};
+
+        let key = Key {
+            algorithm: Algorithm::HS256,
+            format: KeyFormat::Pem,
+            key: KeyData::Data("secret-key".to_string()),
+        };
+        let build = || {
+            JwtBuilder::new()
+                .issuer("iss")
+                .audience(&["aud"])
+                .public_key(&key)
+                .build()
+                .unwrap()
+        };
+        let pubkey = base64::engine::general_purpose::STANDARD.encode(b"mls-key");
+        let lapsed = encode(
+            &Header::new(Algorithm::HS256),
+            &serde_json::json!({
+                "iss": "iss", "aud": ["aud"], "sub": "alice", "exp": 1, "pubkey": pubkey,
+            }),
+            &EncodingKey::from_secret(b"secret-key"),
+        )
+        .unwrap();
+
+        let lenient = AuthVerifier::jwt_verifier(build().with_lapsed_members());
+        assert!(lenient.get_subject(&lapsed).is_err());
+        assert_eq!(lenient.get_member_subject(&lapsed).unwrap(), "alice");
+        lenient
+            .verify_member_key_binding(&lapsed, b"mls-key")
+            .unwrap();
+
+        let strict = AuthVerifier::jwt_verifier(build());
+        assert!(strict.get_member_subject(&lapsed).is_err());
+        assert!(
+            strict
+                .verify_member_key_binding(&lapsed, b"mls-key")
+                .is_err()
+        );
+    }
 }
