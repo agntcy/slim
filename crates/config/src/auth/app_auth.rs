@@ -389,6 +389,14 @@ mod tests {
     }
 
     #[test]
+    fn jwt_identity_has_no_credential_expiry() {
+        use slim_auth::traits::TokenProvider;
+        let (provider, _) = jwt_config().to_identity_configs("app").unwrap();
+        let provider = provider.build_auth_provider().unwrap();
+        assert_eq!(provider.credential_expires_at(), None);
+    }
+
+    #[test]
     fn jwt_identity_signs_as_its_did_key_and_verifies_against_the_jwks() {
         let (provider, verifier) = jwt_config()
             .to_identity_configs("ignored/local/name")
