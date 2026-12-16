@@ -17,6 +17,7 @@ use parking_lot::RwLock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::did_key::is_did_key;
 use crate::errors::AuthError;
 use crate::file_watcher::FileWatcher;
 use crate::identity_binding::IdentityBinding;
@@ -759,6 +760,9 @@ impl TokenProvider for SignerJwt {
     }
 
     fn credential_expires_at(&self) -> Option<SystemTime> {
+        if self.claims.sub.as_deref().is_some_and(is_did_key) {
+            return None;
+        }
         Some(unix_time(self.create_claims().exp))
     }
 }
@@ -791,6 +795,9 @@ impl TokenProvider for StaticTokenProvider {
 
     fn credential_expires_at(&self) -> Option<SystemTime> {
         let token = self.get_token().ok()?;
+        if extract_sub_claim_unsafe(&token).is_ok_and(|sub| is_did_key(&sub)) {
+            return None;
+        }
         extract_exp_claim_unsafe(&token).ok().map(unix_time)
     }
 }
@@ -2086,6 +2093,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unset.credential_expires_at(), None);
+    }
+
+    #[tokio::test]
+    async fn a_did_key_credential_has_no_expiry() {
+        let (pem, did_key, _) = ed25519_member(None);
+        let signer = JwtBuilder::new()
+            .issuer(&did_key)
+            .subject(&did_key)
+            .private_key(&Key {
+                algorithm: Algorithm::EdDSA,
+                format: KeyFormat::Pem,
+                key: KeyData::Data(pem),
+            })
+            .token_duration(Duration::from_secs(90))
+            .build()
+            .unwrap();
+        assert_eq!(signer.credential_expires_at(), None);
+
+        let exp = unix_now() + 1200;
+        let token = static_provider_with(serde_json::json!({ "sub": did_key, "exp": exp }));
+        assert_eq!(token.credential_expires_at(), None);
     }
 
     #[tokio::test]
