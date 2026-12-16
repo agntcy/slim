@@ -4,13 +4,15 @@
 use crate::crypto::CryptoProviderImpl;
 use mls_rs::IdentityProvider;
 use mls_rs::{
-    CipherSuite, Client, ExtensionList, Group, MlsMessage,
+    CipherSuite, Client, CryptoProvider, ExtensionList, Group, KeyPackageRef, MlsMessage,
     crypto::{SignaturePublicKey, SignatureSecretKey},
     group::ReceivedMessage,
     identity::{SigningIdentity, basic::BasicCredential},
+    storage_provider::in_memory::InMemoryKeyPackageStorage,
     time::MlsTime,
 };
-use std::collections::HashSet;
+use parking_lot::{Mutex, MutexGuard};
+use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 use tracing::debug;
 
@@ -100,6 +102,18 @@ pub struct MlsAddMemberResult {
     pub member_identity: MlsIdentity,
 }
 
+/// Key packages kept for a Welcome that may still arrive. A member makes one per join or
+/// renewal, and one that is never answered would otherwise stay for good.
+const MAX_PENDING_KEY_PACKAGES: usize = 16;
+
+/// The signer of the leaf a key package carries, which the member joins with.
+#[derive(Clone)]
+struct PendingKeyPackage {
+    reference: KeyPackageRef,
+    signer: SignatureSecretKey,
+    signing_identity: SigningIdentity,
+}
+
 #[derive(Clone, Debug)]
 struct InMemoryIdentity {
     #[allow(dead_code)]
@@ -122,6 +136,12 @@ where
     /// Group state storage. In-memory by default; disk-backed when constructed
     /// with [`Mls::with_group_state_storage`] so the group survives a restart.
     storage: SlimGroupStateStorage,
+    /// Shared by every client this instance builds, so a key package is found by the client
+    /// that joins the group with it, whichever client generated it.
+    key_packages: InMemoryKeyPackageStorage,
+    /// The signer behind each key package in `key_packages` that no Welcome has answered,
+    /// oldest first. Held in memory only, like `key_packages`.
+    pending_key_packages: Mutex<VecDeque<PendingKeyPackage>>,
     identity_provider: P,
     identity_verifier: V,
     enforce_pqc: bool,
@@ -178,6 +198,8 @@ where
             client: None,
             group: None,
             storage: SlimGroupStateStorage::in_memory(),
+            key_packages: InMemoryKeyPackageStorage::default(),
+            pending_key_packages: Mutex::default(),
             identity_provider,
             identity_verifier,
             enforce_pqc: false,
@@ -238,6 +260,91 @@ where
         }
 
         Ok((private_key, signing_identity))
+    }
+
+    /// A signing identity carrying a token the provider mints now, over its MLS keys.
+    fn mint_signing_identity(&self) -> Result<(SignatureSecretKey, SigningIdentity), MlsError> {
+        let token = self.identity_provider.get_token()?;
+        let (priv_key_bytes, pub_key_bytes) = self.identity_provider.get_signature_keys()?;
+
+        let public_key = SignaturePublicKey::new(pub_key_bytes);
+        let private_key = SignatureSecretKey::new(priv_key_bytes);
+
+        let basic_cred = BasicCredential::new(token.into_bytes());
+        let signing_identity = SigningIdentity::new(basic_cred.into_credential(), public_key);
+        Ok((private_key, signing_identity))
+    }
+
+    /// A client whose signing identity carries a token minted now. The client built at
+    /// initialization signs with the token of that moment, which a verifier stops accepting
+    /// once it lapses, so what a member publishes later, a key package or a new group, is made
+    /// by this one.
+    fn fresh_client(&self) -> Result<Client<SlimClientConfig<V>>, MlsError> {
+        let (private_key, signing_identity) = self.fresh_signer()?;
+        self.make_client(private_key, signing_identity)
+    }
+
+    fn fresh_signer(&self) -> Result<(SignatureSecretKey, SigningIdentity), MlsError> {
+        if self.client.is_none() {
+            return Err(MlsError::ClientNotInitialized);
+        }
+        self.mint_signing_identity()
+    }
+
+    fn pending_key_packages(&self) -> MutexGuard<'_, VecDeque<PendingKeyPackage>> {
+        self.pending_key_packages.lock()
+    }
+
+    /// Keeps `pending` for the Welcome that will answer its key package. Past the limit the
+    /// oldest goes, key package included, so a Welcome for it fails instead of joining with
+    /// a signer that is not its own.
+    fn keep_pending_key_package(&self, pending: PendingKeyPackage) {
+        let evicted = {
+            let mut kept = self.pending_key_packages();
+            kept.push_back(pending);
+            if kept.len() > MAX_PENDING_KEY_PACKAGES {
+                kept.pop_front()
+            } else {
+                None
+            }
+        };
+        if let Some(evicted) = evicted {
+            self.key_packages.delete(&evicted.reference);
+        }
+    }
+
+    /// `mls-rs` drops a used key package from the store when the group is first written to
+    /// storage, which an instance without persistence never does.
+    fn forget_pending_key_package(&self, reference: &KeyPackageRef) {
+        self.pending_key_packages()
+            .retain(|p| &p.reference != reference);
+        self.key_packages.delete(reference);
+    }
+
+    fn pending_key_package_for(&self, welcome: &MlsMessage) -> Option<PendingKeyPackage> {
+        let answered = welcome.welcome_key_package_references();
+        self.pending_key_packages()
+            .iter()
+            .find(|p| answered.contains(&&p.reference))
+            .cloned()
+    }
+
+    fn make_client(
+        &self,
+        private_key: SignatureSecretKey,
+        signing_identity: SigningIdentity,
+    ) -> Result<Client<SlimClientConfig<V>>, MlsError> {
+        Ok(Client::builder()
+            .identity_provider(SlimIdentityProvider::new(self.identity_verifier.clone()))
+            .crypto_provider(crate::crypto::default_crypto_provider())
+            .group_state_storage(self.storage.clone())
+            .key_package_repo(self.key_packages.clone())
+            .signing_identity(
+                signing_identity,
+                private_key,
+                ciphersuite_for(self.enforce_pqc)?,
+            )
+            .build())
     }
 
     /// The signer and identity for the path leaf of a commit, with a token minted now:
@@ -316,7 +423,7 @@ where
 
     pub async fn create_group(&mut self) -> Result<Vec<u8>, MlsError> {
         tracing::debug!("Creating new MLS group");
-        let client = self.client.as_ref().ok_or(MlsError::ClientNotInitialized)?;
+        let client = self.fresh_client()?;
 
         tracing::debug!("calling mls-rs client.create_group");
         let group = client
@@ -351,7 +458,8 @@ where
 
     pub async fn generate_key_package(&self) -> Result<KeyPackageMsg, MlsError> {
         debug!("Generating key package");
-        let client = self.client.as_ref().ok_or(MlsError::ClientNotInitialized)?;
+        let (private_key, signing_identity) = self.fresh_signer()?;
+        let client = self.make_client(private_key.clone(), signing_identity.clone())?;
 
         let key_package = client
             .generate_key_package_message(
@@ -361,7 +469,20 @@ where
             )
             .await?;
 
+        let cipher_suite = crate::crypto::default_crypto_provider()
+            .cipher_suite_provider(ciphersuite_for(self.enforce_pqc)?)
+            .ok_or_else(|| MlsError::CryptoProviderError("cipher suite not supported".into()))?;
+        let reference = key_package
+            .key_package_reference(&cipher_suite)
+            .await?
+            .ok_or(MlsError::UnknownPayloadType)?;
         let ret = key_package.to_bytes()?;
+
+        self.keep_pending_key_package(PendingKeyPackage {
+            reference,
+            signer: private_key,
+            signing_identity,
+        });
 
         Ok(ret)
     }
@@ -543,11 +664,26 @@ where
 
     pub async fn process_welcome(&mut self, welcome_message: &[u8]) -> Result<Vec<u8>, MlsError> {
         debug!("Processing welcome message and joining MLS group");
-        let client = self.client.as_ref().ok_or(MlsError::ClientNotInitialized)?;
+        let initial_client = self.client.as_ref().ok_or(MlsError::ClientNotInitialized)?;
 
         // process the welcome message and connect to the group
         let welcome = MlsMessage::from_bytes(welcome_message)?;
+
+        // The member signs with the key of the leaf it joins with, which is the one its
+        // key package was made with, not whatever the provider holds by now.
+        let pending = self.pending_key_package_for(&welcome);
+        let joiner;
+        let client = match &pending {
+            Some(p) => {
+                joiner = self.make_client(p.signer.clone(), p.signing_identity.clone())?;
+                &joiner
+            }
+            None => initial_client,
+        };
         let (group, _) = client.join_group(None, &welcome, None).await?;
+        if let Some(p) = &pending {
+            self.forget_pending_key_package(&p.reference);
+        }
 
         let group_id = group.group_id().to_vec();
         self.group = Some(group);
@@ -815,20 +951,7 @@ where
                 self.generate_and_install_signing_identity(false).await?
             };
 
-        let crypto_provider = crate::crypto::default_crypto_provider();
-
-        let identity_provider = SlimIdentityProvider::new(self.identity_verifier.clone());
-
-        let ciphersuite = ciphersuite_for(self.enforce_pqc)?;
-
-        let client = Client::builder()
-            .identity_provider(identity_provider)
-            .crypto_provider(crypto_provider)
-            .group_state_storage(self.storage.clone())
-            .signing_identity(signing_identity, private_key, ciphersuite)
-            .build();
-
-        Ok(client)
+        self.make_client(private_key, signing_identity)
     }
 
     pub async fn initialize(&mut self) -> Result<(), MlsError> {
@@ -2046,6 +2169,119 @@ mod tests {
         let sealed = alice.encrypt_message(b"after", vec![])?;
         assert_eq!(bob.decrypt_message(&sealed)?.0, b"after");
         Ok(())
+    }
+
+    fn assert_talk(
+        a: &mut Mls<SharedSecret, SharedSecret>,
+        b: &mut Mls<SharedSecret, SharedSecret>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sealed = a.encrypt_message(b"ping", vec![])?;
+        assert_eq!(b.decrypt_message(&sealed)?.0, b"ping");
+        let sealed = b.encrypt_message(b"pong", vec![])?;
+        assert_eq!(a.decrypt_message(&sealed)?.0, b"pong");
+        Ok(())
+    }
+
+    /// The joiner signs with the key its key package carries, so a provider key that
+    /// changed since `initialize` does not make its messages fail.
+    #[tokio::test]
+    async fn a_member_signs_with_the_key_of_the_key_package_it_joined_with()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut alice = init_identity("alice", "").await?;
+        let mut bob = init_identity("bob", "").await?;
+        alice.create_group()?;
+
+        bob.rotate_identity_key().await?;
+        let added = alice.add_member(&bob.generate_key_package()?)?;
+        bob.process_welcome(&added.welcome_message)?;
+
+        assert_talk(&mut alice, &mut bob)
+    }
+
+    /// A rotation between the key package and its Welcome must not move the signer
+    /// to the provider's new key either.
+    #[tokio::test]
+    async fn a_rotation_between_a_key_package_and_its_welcome_keeps_the_signer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut alice = init_identity("alice", "").await?;
+        let mut bob = init_identity("bob", "").await?;
+        alice.create_group()?;
+
+        bob.rotate_identity_key().await?;
+        let key_package = bob.generate_key_package()?;
+        bob.rotate_identity_key().await?;
+        let added = alice.add_member(&key_package)?;
+        bob.process_welcome(&added.welcome_message)?;
+
+        assert_talk(&mut alice, &mut bob)
+    }
+
+    /// With several key packages out, a Welcome joins with the signer of the one it answers,
+    /// not of the newest.
+    #[tokio::test]
+    async fn a_welcome_for_an_older_key_package_joins_with_its_own_signer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut alice = init_identity("alice", "").await?;
+        let mut bob = init_identity("bob", "").await?;
+        alice.create_group()?;
+
+        bob.rotate_identity_key().await?;
+        let older = bob.generate_key_package()?;
+        bob.rotate_identity_key().await?;
+        let _newer = bob.generate_key_package()?;
+        let added = alice.add_member(&older)?;
+        bob.process_welcome(&added.welcome_message)?;
+
+        assert_talk(&mut alice, &mut bob)?;
+        assert_eq!(bob.pending_key_packages().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_key_package_is_forgotten_once_its_welcome_is_used()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut alice = init_identity("alice", "").await?;
+        let mut bob = init_identity("bob", "").await?;
+        alice.create_group()?;
+
+        let key_package = bob.generate_key_package()?;
+        assert_eq!(bob.pending_key_packages().len(), 1);
+        let added = alice.add_member(&key_package)?;
+        bob.process_welcome(&added.welcome_message)?;
+
+        assert!(bob.pending_key_packages().is_empty());
+        assert!(bob.key_packages.key_packages().is_empty());
+        Ok(())
+    }
+
+    /// Key packages that no Welcome answers do not pile up: past the limit the oldest goes,
+    /// and a Welcome for it fails rather than joining with another key.
+    #[tokio::test]
+    async fn unanswered_key_packages_are_capped() -> Result<(), Box<dyn std::error::Error>> {
+        let mut alice = init_identity("alice", "").await?;
+        let mut carol = init_identity("carol", "").await?;
+        let mut bob = init_identity("bob", "").await?;
+        alice.create_group()?;
+        carol.create_group()?;
+
+        let oldest = bob.generate_key_package()?;
+        let mut newest = oldest.clone();
+        for _ in 0..MAX_PENDING_KEY_PACKAGES {
+            newest = bob.generate_key_package()?;
+        }
+        assert_eq!(bob.pending_key_packages().len(), MAX_PENDING_KEY_PACKAGES);
+        assert_eq!(
+            bob.key_packages.key_packages().len(),
+            MAX_PENDING_KEY_PACKAGES
+        );
+
+        let evicted = alice.add_member(&oldest)?;
+        assert!(bob.process_welcome(&evicted.welcome_message).is_err());
+        assert!(bob.group.is_none());
+
+        let added = carol.add_member(&newest)?;
+        bob.process_welcome(&added.welcome_message)?;
+        assert_talk(&mut carol, &mut bob)
     }
 
     /// A pending commit that is left set refuses every later commit.
