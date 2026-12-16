@@ -41,6 +41,61 @@ impl TokenProvider for MockTokenProvider {
     }
 }
 
+/// A shared-secret provider whose reported credential expiry is whatever the test sets.
+#[derive(Clone)]
+pub struct DatedSecret {
+    pub secret: slim_auth::shared_secret::SharedSecret,
+    pub expiry: Arc<parking_lot::Mutex<Option<std::time::SystemTime>>>,
+}
+
+impl DatedSecret {
+    pub fn new(
+        secret: slim_auth::shared_secret::SharedSecret,
+        expiry: Option<std::time::SystemTime>,
+    ) -> Self {
+        Self {
+            secret,
+            expiry: Arc::new(parking_lot::Mutex::new(expiry)),
+        }
+    }
+}
+
+impl TokenProvider for DatedSecret {
+    async fn initialize(&mut self) -> Result<(), AuthError> {
+        Ok(())
+    }
+
+    fn get_token(&self) -> Result<String, AuthError> {
+        self.secret.get_token()
+    }
+
+    fn get_id(&self) -> Result<String, AuthError> {
+        self.secret.get_id()
+    }
+
+    fn get_signature_keys(&self) -> Result<(Vec<u8>, Vec<u8>), AuthError> {
+        self.secret.get_signature_keys()
+    }
+
+    fn mls_signature_keys_installed(&self) -> Result<bool, AuthError> {
+        self.secret.mls_signature_keys_installed()
+    }
+
+    async fn set_signature_keys(
+        &mut self,
+        private_key: Vec<u8>,
+        public_key: Vec<u8>,
+    ) -> Result<(), AuthError> {
+        self.secret
+            .set_signature_keys(private_key, public_key)
+            .await
+    }
+
+    fn credential_expires_at(&self) -> Option<std::time::SystemTime> {
+        *self.expiry.lock()
+    }
+}
+
 /// Mock verifier for testing.
 #[derive(Clone, Default)]
 pub struct MockVerifier;

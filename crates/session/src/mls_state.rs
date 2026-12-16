@@ -724,6 +724,11 @@ where
         Ok((ret.commit_message, ret.welcome_message))
     }
 
+    /// Commit a fresh credential in the moderator's own leaf, with no other change to the group.
+    pub(crate) async fn renew_credential(&mut self) -> Result<CommitMsg, SessionError> {
+        Ok(self.common.mls.renew_credential().await?)
+    }
+
     #[allow(dead_code)]
     pub(crate) async fn process_proposal_message(
         &mut self,

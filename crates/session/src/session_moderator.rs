@@ -25,6 +25,7 @@ use crate::identity_check::{binding_mismatch, same_name};
 use crate::name_id;
 use crate::{
     common::{MessageDirection, SessionMessage, SessionOutput},
+    credential_renewal::{CredentialRenewal, MIN_REJOIN_INTERVAL},
     errors::SessionError,
     mls_state::{MlsModeratorState, MlsState},
     moderator_task::{
@@ -75,6 +76,12 @@ where
     /// connection id to the remote node
     conn_id: Option<u64>,
 
+    /// when to replace the credential in the moderator's own MLS leaf
+    renewal: CredentialRenewal,
+
+    /// when each member, by name without id, was last rejoined while online
+    last_rejoin: HashMap<ProtoName, web_time::Instant>,
+
     /// Inner message handler
     inner: I,
 }
@@ -87,6 +94,7 @@ where
     M: SubscriptionOps,
 {
     pub(crate) fn new(inner: I, settings: SessionSettings<P, V, M>) -> Self {
+        let renewal = CredentialRenewal::new(settings.tx_session.clone());
         let common = SessionControllerCommon::new(settings);
 
         SessionModerator {
@@ -98,6 +106,8 @@ where
             postponed_message: None,
             subscribed: false,
             conn_id: None,
+            renewal,
+            last_rejoin: HashMap::new(),
             inner,
         }
     }
@@ -115,6 +125,7 @@ where
         if let Some(state) = mls_state.as_mut() {
             state.common.identity_binding = settings.identity_binding;
         }
+        let renewal = CredentialRenewal::new(settings.tx_session.clone());
         let common = SessionControllerCommon::new(settings);
 
         SessionModerator {
@@ -126,6 +137,8 @@ where
             postponed_message: None,
             subscribed: false,
             conn_id: None,
+            renewal,
+            last_rejoin: HashMap::new(),
             inner,
         }
     }
@@ -311,9 +324,13 @@ where
                     );
                 }
             }
+            SessionMessage::RenewCredential => {
+                output.extend(self.renew_credential().await);
+            }
             SessionMessage::StartDrain { grace_period: _ } => {
                 debug!("start draining by calling delete_all");
                 self.common.processing_state = ProcessingState::Draining;
+                self.renewal.cancel();
                 let p = CommandPayload::builder().leave_request().as_content();
                 let destination = self.common.settings.control.clone();
                 let mut leave_msg = self.common.create_control_message(
@@ -715,6 +732,10 @@ where
             None => None,
         };
 
+        if mls_payload.is_some() {
+            self.credential_installed();
+        }
+
         // Roster + MLS state advanced: persist so the session can be restored.
         self.persist_state();
 
@@ -1063,6 +1084,90 @@ where
             }
         }
         Ok(false)
+    }
+
+    /// Whether the member was rejoined while online less than [`MIN_REJOIN_INTERVAL`] ago.
+    fn rejoined_recently(&mut self, member: &ProtoName) -> bool {
+        let now = web_time::Instant::now();
+        self.last_rejoin
+            .retain(|_, at| now.saturating_duration_since(*at) < MIN_REJOIN_INTERVAL);
+        self.last_rejoin.contains_key(member)
+    }
+
+    /// The moderator's leaf holds a credential minted now.
+    fn credential_installed(&mut self) {
+        if self.mls_state.is_some() {
+            let expiry = self.common.settings.identity_provider.credential_expires_at();
+            self.renewal.installed(expiry);
+        }
+    }
+
+    /// Commit a fresh credential in the moderator's own leaf, if the provider has a newer one,
+    /// and tell the members. The commit changes nothing else, and goes out as the rejoin of the
+    /// moderator, which every version of a member already takes. Failures only delay the next try.
+    async fn renew_credential(&mut self) -> SessionOutput {
+        if self.mls_state.is_none() || self.common.processing_state != ProcessingState::Active {
+            return SessionOutput::new();
+        }
+        let fresh = self.common.settings.identity_provider.credential_expires_at();
+        if fresh.is_none() {
+            return SessionOutput::new();
+        }
+        if !self.renewal.is_newer(fresh) || self.current_task.is_some() || !self.common.online {
+            self.renewal.retry();
+            return SessionOutput::new();
+        }
+
+        debug!("renewing the moderator's credential");
+        match self.renew_credential_inner().await {
+            Ok(output) => output,
+            Err(e) => {
+                warn!(error = %e.chain(), "could not renew the moderator's credential");
+                self.current_task = None;
+                self.renewal.retry();
+                SessionOutput::new()
+            }
+        }
+    }
+
+    async fn renew_credential_inner(&mut self) -> Result<SessionOutput, SessionError> {
+        let Some(mls_state) = self.mls_state.as_mut() else {
+            return Ok(SessionOutput::new());
+        };
+        let commit = maybe_await!(mls_state.renew_credential())?;
+        let commit_id = mls_state.get_next_mls_mgs_id();
+        self.credential_installed();
+        self.persist_state();
+
+        let mut local_name = self.common.settings.source.clone();
+        local_name.reset_id();
+        let me = self
+            .group_list
+            .get(&local_name)
+            .cloned()
+            .ok_or(SessionError::MalformedParticipant)?;
+
+        // Nobody to tell: a member that comes back or joins later gets the group as it is.
+        let others_online = self.group_list.iter().any(|(name, p)| {
+            *name != local_name && p.status == ParticipantState::Online as i32
+        });
+        if !others_online {
+            return Ok(SessionOutput::new());
+        }
+
+        self.current_task = Some(ModeratorTask::Renew(NotifyParticipants::default()));
+        let participants: Vec<Participant> = self.group_list.values().cloned().collect();
+        let mls_payload = MlsPayload {
+            commit_id,
+            mls_content: commit,
+        };
+        let (update_msg_id, output) = self
+            .send_group_update(GroupUpdateOp::Rejoin, me, participants, Some(mls_payload))
+            .await?;
+        if let Some(task) = self.current_task.as_mut() {
+            task.commit_start(update_msg_id)?;
+        }
+        Ok(output)
     }
 
     /// Whether to drop a rejoin request that isn't from the member it names: it must name its
@@ -1811,6 +1916,14 @@ where
             return Ok(SessionOutput::new());
         }
 
+        // An online member that was rejoined a moment ago has no reason to ask again.
+        if participant_entry.status == ParticipantState::Online as i32
+            && self.rejoined_recently(&name_no_id)
+        {
+            debug!(from = %participant_name, "rejoin request too soon after the last one, dropping");
+            return Ok(SessionOutput::new());
+        }
+
         // 4. Set current task to Rejoin
         self.current_task = Some(ModeratorTask::Rejoin(RejoinParticipant::new()));
 
@@ -1826,6 +1939,11 @@ where
                         .map_err(|e| self.handle_task_error(e))?;
 
                 let commit_id = self.mls_state.as_mut().unwrap().get_next_mls_mgs_id();
+                self.credential_installed();
+                if participant_entry.status == ParticipantState::Online as i32 {
+                    self.last_rejoin
+                        .insert(name_no_id.clone(), web_time::Instant::now());
+                }
                 (commit_id, welcome_msg, commit_msg)
             } else {
                 // this should never happen since the rejoin request is only sent when MLS is enabled
@@ -2071,6 +2189,11 @@ where
         self.subscribed = true;
         self.conn_id = Some(conn);
 
+        if self.mls_state.is_some() {
+            let expiry = self.common.settings.identity_provider.credential_expires_at();
+            self.renewal.unknown(expiry);
+        }
+
         if self.common.settings.config.session_type == ProtoSessionType::Multicast {
             let destination = self.common.settings.destination.clone();
             let control = self.common.settings.control.clone();
@@ -2147,6 +2270,7 @@ where
         // create mls group if needed
         if let Some(mls) = self.mls_state.as_mut() {
             mls.init_moderator().await?;
+            self.credential_installed();
         }
 
         // add ourself to the participants
@@ -2179,7 +2303,8 @@ mod tests {
     use crate::common::OutboundMessage;
     use crate::session_config::{MlsSettings, SessionConfig};
     use crate::session_settings::{DEFAULT_MAX_SEEN_CONTROL_MESSAGE_IDS_SIZE, SessionSettings};
-    use crate::test_utils::{MockInnerHandler, MockTokenProvider, MockVerifier};
+    use crate::test_utils::{DatedSecret, MockInnerHandler, MockTokenProvider, MockVerifier};
+    use slim_auth::shared_secret::SharedSecret;
     use slim_datapath::Status;
     use slim_datapath::api::{CommandPayload, ParticipantSettings, ProtoSessionType};
     use tokio::sync::mpsc;
@@ -2961,6 +3086,193 @@ mod tests {
             let result = moderator.rejects_join_reply(&reply).await.unwrap();
             assert_eq!(result, rejected, "join reply from {name}");
         }
+    }
+
+    const SECRET: &str = "kjandjansdiasb8udaijdniasdaindasndasndasndasndasndasndasndas";
+
+    /// An MLS moderator that has created its group and whose provider reports `expiry` as the
+    /// expiry of its credential.
+    async fn mls_moderator(
+        expiry: Option<std::time::SystemTime>,
+    ) -> (
+        SessionModerator<DatedSecret, SharedSecret, MockInnerHandler>,
+        mpsc::Receiver<Result<Message, Status>>,
+    ) {
+        let source = make_name(&["local", "moderator", "v1"]).with_id(100);
+        let (tx_slim, rx_slim) = mpsc::channel(16);
+        let (tx_app, _rx_app) = mpsc::unbounded_channel();
+        let (tx_session, _rx_session) = mpsc::channel(16);
+        let (tx_session_layer, _rx_session_layer) = mpsc::channel(16);
+        let settings = SessionSettings {
+            id: 1,
+            generation: 0,
+            source: source.clone(),
+            destination: make_name(&["channel", "name", "v1"]).with_id(1),
+            control: make_name(&["channel", "name", "v1"]).with_id(2),
+            config: SessionConfig {
+                session_type: ProtoSessionType::Multicast,
+                max_retries: Some(3),
+                interval: Some(std::time::Duration::from_secs(1)),
+                mls_settings: Some(MlsSettings::default()),
+                initiator: true,
+                metadata: Default::default(),
+            },
+            direction: Direction::Bidirectional,
+            slim_tx: tx_slim.clone(),
+            app_tx: tx_app,
+            tx_session,
+            tx_to_session_layer: tx_session_layer,
+            identity_provider: DatedSecret::new(SharedSecret::new("moderator", SECRET).unwrap(), expiry),
+            identity_verifier: SharedSecret::new("moderator", SECRET).unwrap(),
+            graceful_shutdown_timeout: None,
+            subscription_manager: crate::subscription_manager::SubscriptionManager::new(tx_slim),
+            service_id: String::new(),
+            max_seen_control_message_ids_size: DEFAULT_MAX_SEEN_CONTROL_MESSAGE_IDS_SIZE,
+            kv_store: None,
+            group_storage: None,
+            enforce_pqc: false,
+            identity_binding: IdentityBinding::Enforce,
+        };
+        let mut moderator = SessionModerator::new(MockInnerHandler::new(), settings);
+        moderator.init().await.unwrap();
+        moderator
+            .mls_state
+            .as_mut()
+            .unwrap()
+            .init_moderator()
+            .await
+            .unwrap();
+        let mut local = source.clone();
+        local.reset_id();
+        moderator.group_list.insert(
+            local,
+            Participant::new(source, ParticipantSettings::bidirectional()),
+        );
+        (moderator, rx_slim)
+    }
+
+    fn epoch(moderator: &SessionModerator<DatedSecret, SharedSecret, MockInnerHandler>) -> u64 {
+        moderator
+            .mls_state
+            .as_ref()
+            .unwrap()
+            .common
+            .mls
+            .get_epoch()
+            .unwrap()
+    }
+
+    fn add_online_member(
+        moderator: &mut SessionModerator<DatedSecret, SharedSecret, MockInnerHandler>,
+        name: &ProtoName,
+    ) {
+        let mut key = name.clone();
+        key.reset_id();
+        moderator.group_list.insert(
+            key,
+            Participant::new(name.clone(), ParticipantSettings::bidirectional()),
+        );
+        moderator.common.sender.add_participant(name);
+    }
+
+    fn in_an_hour() -> std::time::SystemTime {
+        std::time::SystemTime::now() + Duration::from_secs(3600)
+    }
+
+    #[tokio::test]
+    async fn the_moderator_commits_a_fresh_credential_and_tells_the_members() {
+        let (mut moderator, _rx_slim) = mls_moderator(Some(in_an_hour())).await;
+        let member = make_name(&["member", "app", "v1"]).with_id(7);
+        add_online_member(&mut moderator, &member);
+        let before = epoch(&moderator);
+
+        let output = moderator.renew_credential().await;
+
+        assert_eq!(epoch(&moderator), before + 1);
+        assert!(matches!(
+            moderator.current_task,
+            Some(ModeratorTask::Renew(_))
+        ));
+        let updates: Vec<_> = output
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                OutboundMessage::ToSlim(msg)
+                    if msg.get_session_message_type()
+                        == ProtoSessionMessageType::GroupUpdate =>
+                {
+                    Some(msg.extract_group_update().unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].op, GroupUpdateOp::Rejoin as i32);
+        assert_eq!(
+            updates[0].participant.as_ref().unwrap().get_name().unwrap(),
+            moderator.common.settings.source
+        );
+        assert!(!updates[0].mls.as_ref().unwrap().mls_content.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_moderator_renews_without_a_broadcast_when_nobody_else_is_online() {
+        let (mut moderator, _rx_slim) = mls_moderator(Some(in_an_hour())).await;
+        let before = epoch(&moderator);
+
+        let output = moderator.renew_credential().await;
+
+        assert_eq!(epoch(&moderator), before + 1);
+        assert!(output.is_empty());
+        assert!(moderator.current_task.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_busy_moderator_leaves_the_renewal_for_later() {
+        let (mut moderator, _rx_slim) = mls_moderator(Some(in_an_hour())).await;
+        moderator.current_task = Some(ModeratorTask::UpdateLocalStatus());
+        let before = epoch(&moderator);
+
+        assert!(moderator.renew_credential().await.is_empty());
+        assert_eq!(epoch(&moderator), before);
+    }
+
+    #[tokio::test]
+    async fn a_moderator_whose_credential_does_not_expire_commits_nothing() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        let before = epoch(&moderator);
+
+        assert!(moderator.renew_credential().await.is_empty());
+        assert_eq!(epoch(&moderator), before);
+    }
+
+    #[tokio::test]
+    async fn an_online_member_rejoined_a_moment_ago_is_not_rejoined_again() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        moderator.common.settings.identity_binding = IdentityBinding::Off;
+        let member = make_name(&["member", "app", "v1"]).with_id(7);
+        add_online_member(&mut moderator, &member);
+        let mut key = member.clone();
+        key.reset_id();
+
+        // Without a recent rejoin the request is processed, and fails on its key package.
+        let request = rejoin_from(&member, &member, vec![1, 2, 3]);
+        assert!(moderator.on_rejoin_request(request.clone()).await.is_err());
+        moderator.current_task = None;
+
+        moderator
+            .last_rejoin
+            .insert(key.clone(), web_time::Instant::now());
+        let output = moderator.on_rejoin_request(request.clone()).await.unwrap();
+        assert!(output.is_empty());
+        assert!(moderator.current_task.is_none());
+
+        // Once the interval has passed, it is processed again.
+        moderator.last_rejoin.insert(
+            key,
+            web_time::Instant::now() - MIN_REJOIN_INTERVAL - Duration::from_secs(1),
+        );
+        assert!(moderator.on_rejoin_request(request).await.is_err());
     }
 
     /// A rejoin request from `source` that names `named` and carries `key_package`.

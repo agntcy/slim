@@ -18,6 +18,7 @@ use tracing::debug;
 use crate::identity_check::{binding_mismatch, same_name};
 use crate::{
     common::{MessageDirection, SessionMessage, SessionOutput},
+    credential_renewal::CredentialRenewal,
     errors::SessionError,
     mls_state::MlsState,
     persistence,
@@ -58,6 +59,9 @@ where
     /// Prevents the processing loop from exiting before cleanup completes.
     pending_leave_cleanup: bool,
 
+    /// when to replace the credential in this member's MLS leaf
+    renewal: CredentialRenewal,
+
     /// inner layer
     inner: I,
 }
@@ -70,6 +74,7 @@ where
     M: SubscriptionOps,
 {
     pub(crate) fn new(inner: I, settings: SessionSettings<P, V, M>) -> Self {
+        let renewal = CredentialRenewal::new(settings.tx_session.clone());
         let common = SessionControllerCommon::new(settings);
 
         SessionParticipant {
@@ -80,6 +85,7 @@ where
             conn_id: None,
             subscribed: false,
             pending_leave_cleanup: false,
+            renewal,
             inner,
         }
     }
@@ -98,6 +104,7 @@ where
         if let Some(state) = mls_state.as_mut() {
             state.identity_binding = settings.identity_binding;
         }
+        let renewal = CredentialRenewal::new(settings.tx_session.clone());
         let common = SessionControllerCommon::new(settings);
 
         SessionParticipant {
@@ -108,6 +115,7 @@ where
             conn_id: None,
             subscribed: false,
             pending_leave_cleanup: false,
+            renewal,
             inner,
         }
     }
@@ -263,6 +271,7 @@ where
                     {
                         // the rejoin request did not succeed, notify the application with an error
                         if pending_task.message_type == ProtoSessionMessageType::RejoinRequest {
+                            self.renewal.retry();
                             // If we get a timeout for the RejoinRequest, it means that the rekey did
                             // not work so we need to return an error to the application
                             if let Some(tx) = pending_task.ack_tx {
@@ -356,6 +365,9 @@ where
                     self.remove_endpoint(&participant_name);
                     debug!("participant {} is now offline", participant_name);
                 }
+            }
+            SessionMessage::RenewCredential => {
+                output.extend(self.renew_credential().await);
             }
             SessionMessage::LeaveCleanup => {
                 self.disconnect_from_group().await?;
@@ -715,6 +727,7 @@ where
 
         if let Some(mls_state) = &mut self.mls_state {
             maybe_await!(mls_state.process_welcome_message(&msg))?;
+            self.credential_installed();
         }
 
         self.join(&msg).await?;
@@ -886,6 +899,7 @@ where
     async fn on_leave_request(&mut self, msg: Message) -> Result<SessionOutput, SessionError> {
         debug!("close session");
         self.common.processing_state = ProcessingState::Draining;
+        self.renewal.cancel();
 
         let (reply_type, reply_content) = match msg.get_session_message_type() {
             ProtoSessionMessageType::GroupClose => {
@@ -948,6 +962,79 @@ where
         Ok(output)
     }
 
+    /// Ask the moderator to rejoin this participant with a fresh key package. The answer is a
+    /// `RejoinReply` with a welcome message.
+    async fn request_rejoin(&mut self) -> Result<SessionOutput, SessionError> {
+        let key_package = if let Some(mls_state) = &mut self.mls_state {
+            maybe_await!(mls_state.generate_key_package())?
+        } else {
+            vec![]
+        };
+
+        let moderator = self
+            .moderator_name
+            .clone()
+            .ok_or(SessionError::ModeratorNotFound)?;
+        let msg_id = rand::random::<u32>();
+        let participant = self.common.settings.source.clone();
+        let rejoin_msg = self.common.create_control_message(
+            &moderator,
+            ProtoSessionMessageType::RejoinRequest,
+            msg_id,
+            CommandPayload::builder()
+                .rejoin_request(participant, key_package)
+                .as_content(),
+            false,
+        )?;
+
+        self.common.pending_status_update = Some(PendingStatusUpdate {
+            message_id: msg_id,
+            message_type: ProtoSessionMessageType::RejoinRequest,
+            status: ParticipantState::Online,
+            ack_tx: None,
+        });
+
+        debug!(name = %moderator, id = %msg_id, "sent rejoin request to moderator");
+        self.common.sender.on_message(&rejoin_msg)
+    }
+
+    /// The leaf of this member holds a credential minted now.
+    fn credential_installed(&mut self) {
+        let expiry = self.common.settings.identity_provider.credential_expires_at();
+        self.renewal.installed(expiry);
+    }
+
+    /// Replace the credential in this member's leaf, if the provider has a newer one, by having
+    /// the moderator rejoin the member with a key package that carries it. Failures only delay
+    /// the next try.
+    async fn renew_credential(&mut self) -> SessionOutput {
+        if self.mls_state.is_none() || self.common.processing_state != ProcessingState::Active {
+            return SessionOutput::new();
+        }
+        let fresh = self.common.settings.identity_provider.credential_expires_at();
+        if fresh.is_none() {
+            return SessionOutput::new();
+        }
+        if !self.renewal.is_newer(fresh)
+            || !self.common.online
+            || self.common.pending_status_update.is_some()
+        {
+            self.renewal.retry();
+            return SessionOutput::new();
+        }
+
+        debug!("asking the moderator to renew the credential");
+        match self.request_rejoin().await {
+            Ok(output) => output,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not ask the moderator to renew the credential");
+                self.common.pending_status_update = None;
+                self.renewal.retry();
+                SessionOutput::new()
+            }
+        }
+    }
+
     async fn on_heartbeat(&mut self, msg: Message) -> Result<SessionOutput, SessionError> {
         let source = msg.get_source();
         debug!(from = %source, "received heartbeat");
@@ -979,41 +1066,7 @@ where
 
             // Only send rejoin if we don't already have one pending
             if self.common.pending_status_update.is_none() {
-                let key_package = if let Some(mls_state) = &mut self.mls_state {
-                    maybe_await!(mls_state.generate_key_package())?
-                } else {
-                    vec![]
-                };
-
-                let moderator = self
-                    .moderator_name
-                    .clone()
-                    .ok_or(SessionError::ModeratorNotFound)?;
-                let msg_id = rand::random::<u32>();
-                let participant = self.common.settings.source.clone();
-                let rejoin_msg = self.common.create_control_message(
-                    &moderator,
-                    ProtoSessionMessageType::RejoinRequest,
-                    msg_id,
-                    CommandPayload::builder()
-                        .rejoin_request(participant, key_package)
-                        .as_content(),
-                    false,
-                )?;
-
-                self.common.pending_status_update = Some(PendingStatusUpdate {
-                    message_id: msg_id,
-                    message_type: ProtoSessionMessageType::RejoinRequest,
-                    status: ParticipantState::Online,
-                    ack_tx: None,
-                });
-
-                debug!(
-                    name = %moderator,
-                    id = %msg_id,
-                    "sent rejoin request to moderator (epoch mismatch on heartbeat)",
-                );
-                return self.common.sender.on_message(&rejoin_msg);
+                return self.request_rejoin().await;
             }
             return Ok(SessionOutput::new());
         }
@@ -1267,7 +1320,7 @@ where
                         true
                     }
                     Err(e) => {
-                        tracing::error!(error = %e, "failed to process rejoin welcome");
+                        tracing::error!(error = ?e, "failed to process rejoin welcome");
                         false
                     }
                 }
@@ -1279,6 +1332,10 @@ where
             // if we are here MLS must be set and so the payload
             false
         };
+
+        if mls_success {
+            self.credential_installed();
+        }
 
         // Notify the application of the result and update local online state
         if let Some(pending_task) = self.common.pending_status_update.take() {
@@ -1435,6 +1492,11 @@ where
         self.subscribed = true;
         self.conn_id = Some(conn);
 
+        if self.mls_state.is_some() {
+            let expiry = self.common.settings.identity_provider.credential_expires_at();
+            self.renewal.unknown(expiry);
+        }
+
         if self.common.settings.config.session_type == ProtoSessionType::Multicast {
             let destination = self.common.settings.destination.clone();
             let control = self.common.settings.control.clone();
@@ -1568,7 +1630,8 @@ mod tests {
     use crate::common::OutboundMessage;
     use crate::session_config::SessionConfig;
     use crate::session_settings::SessionSettings;
-    use crate::test_utils::{MockInnerHandler, MockTokenProvider, MockVerifier};
+    use crate::test_utils::{DatedSecret, MockInnerHandler, MockTokenProvider, MockVerifier};
+    use slim_auth::shared_secret::SharedSecret;
     use slim_datapath::Status;
     use slim_datapath::api::{CommandPayload, ParticipantSettings, ProtoSessionType};
     use tokio::sync::mpsc;
@@ -1697,6 +1760,160 @@ mod tests {
         let result = participant.init().await;
         assert!(result.is_ok());
         assert!(participant.mls_state.is_none()); // MLS is disabled in test setup
+    }
+
+    const SECRET: &str = "kjandjansdiasb8udaijdniasdaindasndasndasndasndasndasndasndas";
+
+    /// An MLS participant whose provider reports `expiry` as the expiry of its credential,
+    /// and the moderator it would ask.
+    async fn mls_participant(
+        expiry: Option<std::time::SystemTime>,
+    ) -> (
+        SessionParticipant<DatedSecret, SharedSecret, MockInnerHandler>,
+        ProtoName,
+        mpsc::Receiver<Result<Message, Status>>,
+    ) {
+        let (tx_slim, rx_slim) = mpsc::channel(16);
+        let (tx_app, _rx_app) = mpsc::unbounded_channel();
+        let (tx_session, _rx_session) = mpsc::channel(16);
+        let (tx_session_layer, _rx_session_layer) = mpsc::channel(16);
+        let moderator = make_name(&["org", "ns", "moderator"]).with_id(1);
+        let settings = SessionSettings {
+            id: 1,
+            generation: 0,
+            source: make_name(&["local", "participant", "v1"]).with_id(9),
+            destination: make_name(&["channel", "name", "v1"]).with_id(1),
+            control: make_name(&["channel", "name", "v1"]).with_id(2),
+            config: SessionConfig {
+                session_type: ProtoSessionType::Multicast,
+                max_retries: Some(3),
+                interval: Some(std::time::Duration::from_secs(1)),
+                mls_settings: Some(crate::session_config::MlsSettings::default()),
+                initiator: false,
+                metadata: Default::default(),
+            },
+            direction: Direction::Bidirectional,
+            slim_tx: tx_slim.clone(),
+            app_tx: tx_app,
+            tx_session,
+            tx_to_session_layer: tx_session_layer,
+            identity_provider: DatedSecret::new(SharedSecret::new("member", SECRET).unwrap(), expiry),
+            identity_verifier: SharedSecret::new("member", SECRET).unwrap(),
+            graceful_shutdown_timeout: None,
+            subscription_manager: crate::subscription_manager::SubscriptionManager::new(tx_slim),
+            service_id: String::new(),
+            max_seen_control_message_ids_size:
+                crate::session_settings::DEFAULT_MAX_SEEN_CONTROL_MESSAGE_IDS_SIZE,
+            enforce_pqc: false,
+            identity_binding: slim_auth::identity_binding::IdentityBinding::Warn,
+            kv_store: None,
+            group_storage: None,
+        };
+        let mut participant = SessionParticipant::new(MockInnerHandler::new(), settings);
+        participant.init().await.unwrap();
+        participant.moderator_name = Some(moderator.clone());
+        (participant, moderator, rx_slim)
+    }
+
+    fn in_an_hour() -> std::time::SystemTime {
+        std::time::SystemTime::now() + Duration::from_secs(3600)
+    }
+
+    fn rejoin_requests(output: &SessionOutput) -> Vec<&Message> {
+        output
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                OutboundMessage::ToSlim(msg)
+                    if msg.get_session_message_type()
+                        == ProtoSessionMessageType::RejoinRequest =>
+                {
+                    Some(msg)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_participant_with_a_newer_credential_asks_the_moderator_to_rejoin_it() {
+        let (mut participant, moderator, _rx_slim) = mls_participant(Some(in_an_hour())).await;
+
+        let output = participant.renew_credential().await;
+
+        let requests = rejoin_requests(&output);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].get_dst(), moderator);
+        let payload = requests[0].extract_rejoin_request().unwrap();
+        assert_eq!(
+            payload.participant.as_ref().unwrap(),
+            &participant.common.settings.source
+        );
+        assert!(!payload.key_package.is_empty());
+        assert!(participant.common.pending_status_update.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_participant_whose_credential_does_not_expire_is_never_renewed() {
+        let (mut participant, _moderator, _rx_slim) = mls_participant(None).await;
+
+        let output = participant.renew_credential().await;
+
+        assert!(output.is_empty());
+        assert!(participant.common.pending_status_update.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_participant_does_not_renew_while_a_status_update_is_in_flight() {
+        let (mut participant, _moderator, _rx_slim) = mls_participant(Some(in_an_hour())).await;
+        participant.common.pending_status_update = Some(PendingStatusUpdate {
+            message_id: 5,
+            message_type: ProtoSessionMessageType::UpdateParticipantState,
+            status: ParticipantState::Online,
+            ack_tx: None,
+        });
+
+        assert!(participant.renew_credential().await.is_empty());
+        assert_eq!(
+            participant
+                .common
+                .pending_status_update
+                .as_ref()
+                .unwrap()
+                .message_id,
+            5
+        );
+    }
+
+    #[tokio::test]
+    async fn a_participant_does_not_renew_when_the_provider_has_nothing_newer() {
+        let expiry = in_an_hour();
+        let (mut participant, _moderator, _rx_slim) = mls_participant(Some(expiry)).await;
+        participant.renewal.installed(Some(expiry));
+
+        assert!(participant.renew_credential().await.is_empty());
+        assert!(participant.common.pending_status_update.is_none());
+
+        // Once the provider mints a later token there is.
+        *participant
+            .common
+            .settings
+            .identity_provider
+            .expiry
+            .lock() = Some(expiry + Duration::from_secs(1800));
+        let output = participant.renew_credential().await;
+        assert_eq!(rejoin_requests(&output).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_offline_or_leaving_participant_does_not_renew() {
+        let (mut participant, _moderator, _rx_slim) = mls_participant(Some(in_an_hour())).await;
+        participant.common.online = false;
+        assert!(participant.renew_credential().await.is_empty());
+
+        participant.common.online = true;
+        participant.common.processing_state = ProcessingState::Draining;
+        assert!(participant.renew_credential().await.is_empty());
     }
 
     /// A control message of `kind` from `source`, with `payload`.

@@ -639,6 +639,28 @@ where
         Ok(commit_msg)
     }
 
+    /// Commits nothing but a new credential for this member, minted now.
+    ///
+    /// An empty commit always carries a path, and with it the new leaf: the other
+    /// members take it as this member's credential from then on.
+    pub async fn renew_credential(&mut self) -> Result<CommitMsg, MlsError> {
+        let (signer, signing_identity) = self.commit_identity()?;
+        let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
+
+        let commit = group
+            .commit_builder()
+            .set_new_signing_identity(signer, signing_identity)
+            .build()
+            .await?;
+
+        let commit_msg = commit.commit_message.to_bytes()?;
+        group.apply_pending_commit().await?;
+
+        self.persist_if_enabled().await?;
+
+        Ok(commit_msg)
+    }
+
     pub async fn encrypt_message(
         &mut self,
         message: &[u8],

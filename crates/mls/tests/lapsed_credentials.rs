@@ -378,3 +378,32 @@ async fn a_group_is_created_with_a_credential_minted_when_it_is_created() {
 
     assert_same_epoch(&alice, &bob);
 }
+
+#[tokio::test]
+async fn a_member_renews_its_credential_with_a_commit_of_its_own() {
+    let (mut alice, mut bob, mut carol, clock) = trio(false, false).await;
+    let minted = clock.minted.lock().len();
+
+    let commit = bob.mls.renew_credential().unwrap();
+    alice.mls.process_commit(&commit).unwrap();
+    carol.mls.process_commit(&commit).unwrap();
+
+    assert!(clock.minted.lock().len() > minted);
+    assert_same_epoch(&alice, &bob);
+    assert_same_epoch(&alice, &carol);
+    let sealed = bob.mls.encrypt_message(b"renewed", vec![]).unwrap();
+    let (opened, _) = carol.mls.decrypt_message(&sealed).unwrap();
+    assert_eq!(opened, b"renewed");
+}
+
+#[tokio::test]
+async fn a_member_whose_credential_lapsed_renews_it() {
+    let (mut alice, mut bob, mut carol, _clock) = trio(true, true).await;
+
+    let commit = bob.mls.renew_credential().unwrap();
+    alice.mls.process_commit(&commit).unwrap();
+    carol.mls.process_commit(&commit).unwrap();
+
+    assert_same_epoch(&alice, &bob);
+    assert_same_epoch(&alice, &carol);
+}
