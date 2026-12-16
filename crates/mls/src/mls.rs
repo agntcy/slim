@@ -468,6 +468,11 @@ where
         expiries
     }
 
+    /// Add the member of a key package and commit it.
+    ///
+    /// Refused while a leaf of the group holds a credential the verifier no longer accepts
+    /// for a member, because the member that joins checks every leaf with it and could not
+    /// join. See [`Verifier::get_member_subject`].
     pub async fn add_member(
         &mut self,
         key_package_bytes: &[u8],

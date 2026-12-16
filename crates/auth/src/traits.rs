@@ -195,6 +195,12 @@ pub trait Verifier {
     /// acknowledges the commits that follow, and so the moderator's removal of a member
     /// fails.
     ///
+    /// With the default, a leaf that lapsed stays in the group: it cannot be removed, nobody
+    /// can be added or rejoined while it is there (a joiner checks every leaf, and
+    /// [`Verifier::verify_member_key_binding`] is as strict), and the members cannot process
+    /// the removal. The moderator has to remove a member before its credential lapses, which it
+    /// does from [`Verifier::member_credential_expires_at`].
+    ///
     /// The default is [`Verifier::get_subject`], which keeps expiry enforced.
     fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
         self.get_subject(token)
