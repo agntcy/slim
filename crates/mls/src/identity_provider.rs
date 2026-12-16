@@ -129,7 +129,8 @@ where
     ) -> Result<(), Self::Error> {
         debug!("Validating MLS group member identity");
         // A joiner checks every leaf of the tree it is given, and those members were
-        // admitted earlier. A key package or an update is checked as fresh.
+        // admitted earlier, except the creator and the signer of the invitation. A key
+        // package, an update or the path leaf of a commit is checked as fresh.
         if matches!(context, MemberValidationContext::ForNewGroup { .. }) {
             self.verify_member_key_binding(signing_identity)
         } else {
@@ -228,6 +229,56 @@ mod tests {
         }
     }
 
+    /// Verifier for which the token `lapsed` is expired: `get_subject` refuses it, the
+    /// member variants take it. Every token has the subject `alice`.
+    #[derive(Clone)]
+    struct Expiring;
+
+    impl Verifier for Expiring {
+        async fn initialize(&mut self) -> Result<(), AuthError> {
+            Ok(())
+        }
+
+        fn verify(&self, _token: impl AsRef<str>) -> Result<(), AuthError> {
+            Ok(())
+        }
+
+        fn get_claims<Claims>(&self, _token: impl AsRef<str>) -> Result<Claims, AuthError>
+        where
+            Claims: DeserializeOwned + Send,
+        {
+            Ok(serde_json::from_value(
+                serde_json::json!({ "sub": "alice" }),
+            )?)
+        }
+
+        async fn get_public_key(
+            &self,
+            _token: impl AsRef<str> + Send,
+        ) -> Result<Vec<u8>, AuthError> {
+            Ok(b"key".to_vec())
+        }
+
+        fn get_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+            if token.as_ref() == "lapsed" {
+                return Err(AuthError::TokenInvalid);
+            }
+            Ok("alice".to_string())
+        }
+
+        fn verify_key_binding(
+            &self,
+            _token: impl AsRef<str>,
+            _public_key: &[u8],
+        ) -> Result<(), AuthError> {
+            Ok(())
+        }
+
+        fn get_member_subject(&self, _token: impl AsRef<str>) -> Result<String, AuthError> {
+            Ok("alice".to_string())
+        }
+    }
+
     fn identity(token: &str, key: &[u8]) -> SigningIdentity {
         SigningIdentity::new(
             BasicCredential::new(token.as_bytes().to_vec()).into_credential(),
@@ -250,6 +301,39 @@ mod tests {
                 .valid_successor(&old, &new, &ExtensionList::default())
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_lapsed_credential_still_has_an_identity() {
+        let provider = SlimIdentityProvider::new(Expiring);
+        let lapsed = identity("lapsed", b"key");
+
+        assert_eq!(
+            provider
+                .identity(&lapsed, &ExtensionList::default())
+                .unwrap(),
+            b"alice"
+        );
+    }
+
+    #[test]
+    fn a_lapsed_credential_can_be_succeeded_only_by_a_current_one() {
+        let provider = SlimIdentityProvider::new(Expiring);
+        let lapsed = identity("lapsed", b"key");
+        let current = identity("current", b"key");
+        let extensions = ExtensionList::default();
+
+        assert!(
+            provider
+                .valid_successor(&lapsed, &current, &extensions)
+                .unwrap()
+        );
+        for (predecessor, successor) in [(&lapsed, &lapsed), (&current, &lapsed)] {
+            let err = provider
+                .valid_successor(predecessor, successor, &extensions)
+                .unwrap_err();
+            assert!(err.to_string().contains("could not get subject"), "{err}");
+        }
     }
 
     #[test]

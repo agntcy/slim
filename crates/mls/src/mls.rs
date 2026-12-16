@@ -240,6 +240,16 @@ where
         Ok((private_key, signing_identity))
     }
 
+    /// The committer's identity for a commit's path leaf, with a token minted now.
+    /// The credential in the group's leaf may have expired, and receivers check the
+    /// path leaf of a commit as a fresh credential.
+    fn commit_identity(&mut self) -> Result<(SignatureSecretKey, SigningIdentity), MlsError> {
+        if self.group.is_none() {
+            return Err(MlsError::GroupNotExists);
+        }
+        self.create_signing_identity(false)
+    }
+
     pub fn get_group_id(&self) -> Option<Vec<u8>> {
         self.group.as_ref().map(|g| g.group_id().to_vec())
     }
@@ -356,6 +366,7 @@ where
         key_package_bytes: &[u8],
     ) -> Result<MlsAddMemberResult, MlsError> {
         debug!("Adding member to the MLS group");
+        let (signer, signing_identity) = self.commit_identity()?;
         let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
         let key_package = MlsMessage::from_bytes(key_package_bytes)?;
 
@@ -374,6 +385,7 @@ where
 
         let commit = group
             .commit_builder()
+            .set_new_signing_identity(signer, signing_identity)
             .commit_time(add_commit_time())
             .add_member(key_package)
             .map_err(explain_key_package_error)?;
@@ -417,11 +429,15 @@ where
 
     pub async fn remove_member(&mut self, identity: &[u8]) -> Result<CommitMsg, MlsError> {
         debug!("Removing member from the MLS group");
+        let (signer, signing_identity) = self.commit_identity()?;
         let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
 
         let m = group.member_with_identity(identity).await?;
 
-        let commit = group.commit_builder().remove_member(m.index)?;
+        let commit = group
+            .commit_builder()
+            .set_new_signing_identity(signer, signing_identity)
+            .remove_member(m.index)?;
         let commit = commit.build().await?;
 
         let commit_msg = commit.commit_message.to_bytes()?;
@@ -442,6 +458,7 @@ where
         key_package_bytes: &[u8],
     ) -> Result<MlsAddMemberResult, MlsError> {
         debug!("Rejoining member in the MLS group (remove + re-add)");
+        let (signer, signing_identity) = self.commit_identity()?;
         let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
 
         // Find the member to remove
@@ -453,6 +470,7 @@ where
         // Build a single commit that removes and re-adds the member
         let commit = group
             .commit_builder()
+            .set_new_signing_identity(signer, signing_identity)
             .commit_time(add_commit_time())
             .remove_member(m.index)?
             .add_member(key_package)
@@ -530,8 +548,15 @@ where
             return Ok(vec![]);
         }
 
+        let (signer, signing_identity) = self.commit_identity()?;
+        let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
+
         // create commit message from proposal
-        let commit = group.commit_builder().build().await?;
+        let commit = group
+            .commit_builder()
+            .set_new_signing_identity(signer, signing_identity)
+            .build()
+            .await?;
 
         // apply the commit locally
         group.apply_pending_commit().await?;
@@ -545,10 +570,15 @@ where
     }
 
     pub async fn process_local_pending_proposal(&mut self) -> Result<CommitMsg, MlsError> {
+        let (signer, signing_identity) = self.commit_identity()?;
         let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
 
         // create commit message from proposal
-        let commit = group.commit_builder().build().await?;
+        let commit = group
+            .commit_builder()
+            .set_new_signing_identity(signer, signing_identity)
+            .build()
+            .await?;
 
         // apply the commit locally
         group.apply_pending_commit().await?;

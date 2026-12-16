@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A group outlives the credentials its members joined with. A verifier that
-//! rejects expired tokens can still take a new member into such a group, as long
-//! as the new member's own credential is current.
+//! rejects expired tokens can still take a new member into such a group and
+//! process the commits of a member whose credential expired, as long as every
+//! credential that enters the group is current.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -17,20 +18,73 @@ use slim_mls::mls::Mls;
 
 const SECRET: &str = "a-shared-secret-of-at-least-32-characters-long";
 
-/// Verifies like `SharedSecret`, except that the tokens of the members in `lapsed` are
+/// The tokens minted so far, and which of them have expired. A token minted after
+/// [`Clock::lapse`] is current.
+#[derive(Clone, Default)]
+struct Clock {
+    minted: Arc<Mutex<Vec<String>>>,
+    lapsed: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Clock {
+    fn lapse(&self) {
+        let minted = self.minted.lock().clone();
+        self.lapsed.lock().extend(minted);
+    }
+}
+
+/// Mints like `SharedSecret` and records every token for the [`Clock`].
+#[derive(Clone)]
+struct Minting {
+    inner: SharedSecret,
+    clock: Clock,
+}
+
+impl TokenProvider for Minting {
+    async fn initialize(&mut self) -> Result<(), AuthError> {
+        Ok(())
+    }
+
+    fn get_token(&self) -> Result<String, AuthError> {
+        let token = self.inner.get_token()?;
+        self.clock.minted.lock().push(token.clone());
+        Ok(token)
+    }
+
+    fn get_id(&self) -> Result<String, AuthError> {
+        self.inner.get_id()
+    }
+
+    fn get_signature_keys(&self) -> Result<(Vec<u8>, Vec<u8>), AuthError> {
+        self.inner.get_signature_keys()
+    }
+
+    fn mls_signature_keys_installed(&self) -> Result<bool, AuthError> {
+        self.inner.mls_signature_keys_installed()
+    }
+
+    async fn set_signature_keys(
+        &mut self,
+        private_key: Vec<u8>,
+        public_key: Vec<u8>,
+    ) -> Result<(), AuthError> {
+        self.inner.set_signature_keys(private_key, public_key).await
+    }
+}
+
+/// Verifies like `SharedSecret`, except that the tokens the [`Clock`] has lapsed are
 /// expired, which `get_subject` and `verify_key_binding` refuse. With `lenient`, the
 /// member variants accept them.
 #[derive(Clone)]
 struct Lapsing {
     inner: SharedSecret,
-    lapsed: Arc<Mutex<HashSet<String>>>,
+    clock: Clock,
     lenient: bool,
 }
 
 impl Lapsing {
     fn current(&self, token: &str) -> Result<(), AuthError> {
-        let subject = self.inner.get_subject(token)?;
-        if self.lapsed.lock().contains(&subject) {
+        if self.clock.lapsed.lock().contains(token) {
             return Err(AuthError::TokenInvalid);
         }
         Ok(())
@@ -96,17 +150,21 @@ impl Verifier for Lapsing {
 
 struct Member {
     id: String,
-    mls: Mls<SharedSecret, Lapsing>,
+    mls: Mls<Minting, Lapsing>,
 }
 
-async fn member(name: &str, lapsed: &Arc<Mutex<HashSet<String>>>, lenient: bool) -> Member {
+async fn member(name: &str, clock: &Clock, lenient: bool) -> Member {
     let secret = SharedSecret::new(name, SECRET).unwrap();
+    let provider = Minting {
+        inner: secret.clone(),
+        clock: clock.clone(),
+    };
     let verifier = Lapsing {
         inner: SharedSecret::new(name, SECRET).unwrap(),
-        lapsed: lapsed.clone(),
+        clock: clock.clone(),
         lenient,
     };
-    let mut mls = Mls::new(secret.clone(), verifier);
+    let mut mls = Mls::new(provider, verifier);
     mls.initialize().await.unwrap();
     Member {
         id: secret.get_id().unwrap(),
@@ -115,24 +173,52 @@ async fn member(name: &str, lapsed: &Arc<Mutex<HashSet<String>>>, lenient: bool)
 }
 
 /// Alice's group with Bob in it, and both of their credentials lapsed.
-async fn lapsed_group(lenient: bool) -> (Member, Member, Arc<Mutex<HashSet<String>>>) {
-    let lapsed = Arc::new(Mutex::new(HashSet::new()));
-    let mut alice = member("alice", &lapsed, lenient).await;
-    let mut bob = member("bob", &lapsed, lenient).await;
+async fn lapsed_group(lenient: bool) -> (Member, Member, Clock) {
+    let clock = Clock::default();
+    let mut alice = member("alice", &clock, lenient).await;
+    let mut bob = member("bob", &clock, lenient).await;
     alice.mls.create_group().unwrap();
     let added = alice
         .mls
         .add_member(&bob.mls.generate_key_package().unwrap())
         .unwrap();
     bob.mls.process_welcome(&added.welcome_message).unwrap();
-    lapsed.lock().extend([alice.id.clone(), bob.id.clone()]);
-    (alice, bob, lapsed)
+    clock.lapse();
+    (alice, bob, clock)
+}
+
+/// Alice's group with Bob and Carol in it. Their credentials lapse if `lapse`.
+async fn trio(lenient: bool, lapse: bool) -> (Member, Member, Member, Clock) {
+    let clock = Clock::default();
+    let mut alice = member("alice", &clock, lenient).await;
+    let mut bob = member("bob", &clock, lenient).await;
+    let mut carol = member("carol", &clock, lenient).await;
+    alice.mls.create_group().unwrap();
+    let added = alice
+        .mls
+        .add_member(&bob.mls.generate_key_package().unwrap())
+        .unwrap();
+    bob.mls.process_welcome(&added.welcome_message).unwrap();
+    let added = alice
+        .mls
+        .add_member(&carol.mls.generate_key_package().unwrap())
+        .unwrap();
+    bob.mls.process_commit(&added.commit_message).unwrap();
+    carol.mls.process_welcome(&added.welcome_message).unwrap();
+    if lapse {
+        clock.lapse();
+    }
+    (alice, bob, carol, clock)
+}
+
+fn assert_same_epoch(a: &Member, b: &Member) {
+    assert_eq!(a.mls.get_epoch(), b.mls.get_epoch());
 }
 
 #[tokio::test]
 async fn a_member_joins_a_group_whose_credentials_lapsed_when_the_verifier_allows_it() {
-    let (mut alice, mut bob, lapsed) = lapsed_group(true).await;
-    let mut carol = member("carol", &lapsed, true).await;
+    let (mut alice, mut bob, clock) = lapsed_group(true).await;
+    let mut carol = member("carol", &clock, true).await;
 
     let added = alice
         .mls
@@ -148,8 +234,8 @@ async fn a_member_joins_a_group_whose_credentials_lapsed_when_the_verifier_allow
 
 #[tokio::test]
 async fn a_member_cannot_join_such_a_group_when_the_verifier_does_not_allow_it() {
-    let (mut alice, _bob, lapsed) = lapsed_group(false).await;
-    let carol = member("carol", &lapsed, false).await;
+    let (mut alice, _bob, clock) = lapsed_group(false).await;
+    let carol = member("carol", &clock, false).await;
 
     let err = alice
         .mls
@@ -161,21 +247,99 @@ async fn a_member_cannot_join_such_a_group_when_the_verifier_does_not_allow_it()
 
 #[tokio::test]
 async fn a_new_member_with_a_lapsed_credential_is_still_refused() {
-    let (mut alice, _bob, lapsed) = lapsed_group(true).await;
-    let dave = member("dave", &lapsed, true).await;
-    lapsed.lock().insert(dave.id.clone());
+    let (mut alice, _bob, clock) = lapsed_group(true).await;
+    let dave = member("dave", &clock, true).await;
+    clock.lapse();
 
+    let err = alice
+        .mls
+        .add_member(&dave.mls.generate_key_package().unwrap())
+        .err()
+        .expect("the member should be refused");
     assert!(
-        alice
-            .mls
-            .add_member(&dave.mls.generate_key_package().unwrap())
-            .is_err()
+        format!("{err:?}").contains("could not verify token"),
+        "{err:?}"
     );
 
     // The group is unaffected: a member with a current credential still joins.
-    let erin = member("erin", &lapsed, true).await;
+    let erin = member("erin", &clock, true).await;
     alice
         .mls
         .add_member(&erin.mls.generate_key_package().unwrap())
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_member_is_removed_by_a_committer_whose_credential_lapsed() {
+    let (mut alice, bob, mut carol, _clock) = trio(true, true).await;
+
+    let removed = alice.mls.remove_member(bob.id.as_bytes()).unwrap();
+    carol.mls.process_commit(&removed).unwrap();
+
+    assert_same_epoch(&alice, &carol);
+    let sealed = alice.mls.encrypt_message(b"after", vec![]).unwrap();
+    let (opened, _) = carol.mls.decrypt_message(&sealed).unwrap();
+    assert_eq!(opened, b"after");
+}
+
+#[tokio::test]
+async fn a_member_is_removed_the_same_way_when_nothing_lapsed() {
+    let (mut alice, bob, mut carol, _clock) = trio(true, false).await;
+
+    let removed = alice.mls.remove_member(bob.id.as_bytes()).unwrap();
+    carol.mls.process_commit(&removed).unwrap();
+
+    assert_same_epoch(&alice, &carol);
+}
+
+#[tokio::test]
+async fn a_member_cannot_be_removed_from_a_lapsed_group_when_the_verifier_does_not_allow_it() {
+    let (mut alice, bob, _carol, _clock) = trio(false, true).await;
+
+    let err = alice
+        .mls
+        .remove_member(bob.id.as_bytes())
+        .expect_err("the commit should be refused");
+    assert!(
+        format!("{err:?}").contains("could not get subject"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_member_rejoins_through_a_committer_whose_credential_lapsed() {
+    let (mut alice, bob, mut carol, clock) = trio(true, true).await;
+    let mut bob_again = member("bob", &clock, true).await;
+
+    let rejoined = alice
+        .mls
+        .rejoin_member(
+            bob.id.as_bytes(),
+            &bob_again.mls.generate_key_package().unwrap(),
+        )
+        .unwrap();
+    carol.mls.process_commit(&rejoined.commit_message).unwrap();
+    bob_again
+        .mls
+        .process_welcome(&rejoined.welcome_message)
+        .unwrap();
+
+    assert_same_epoch(&alice, &carol);
+    assert_same_epoch(&alice, &bob_again);
+}
+
+#[tokio::test]
+async fn a_credential_update_replaces_a_lapsed_one() {
+    let (mut alice, mut bob, mut carol, _clock) = trio(true, true).await;
+
+    // Bob's new credential is minted after the lapse, so it is current.
+    bob.mls.rotate_identity_key().await.unwrap();
+    let proposal = bob.mls.create_update_proposal().await.unwrap();
+    carol.mls.process_proposal(&proposal, false).unwrap();
+    let commit = alice.mls.process_proposal(&proposal, true).unwrap();
+    bob.mls.process_commit(&commit).unwrap();
+    carol.mls.process_commit(&commit).unwrap();
+
+    assert_same_epoch(&alice, &bob);
+    assert_same_epoch(&alice, &carol);
 }
