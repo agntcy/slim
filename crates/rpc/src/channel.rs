@@ -280,8 +280,8 @@ async fn response_dispatcher_task(mut session_rx: SessionRx, dispatcher: Arc<Res
             Err(SessionError::ParticipantDisconnected(name)) => {
                 tracing::debug!(%name, "Response dispatcher: group member disconnected, continuing");
             }
-            Err(e @ SessionError::DecryptionFailed { .. }) => {
-                tracing::warn!(error = %e, "Response dispatcher: a message was dropped, the call it answered runs to its deadline");
+            Err(e @ SessionError::DecryptionFailed { suppressed, .. }) => {
+                tracing::warn!(suppressed, error = %e.chain(), "Response dispatcher: a message was dropped, the call it answered runs to its deadline");
             }
             Err(e) => {
                 tracing::debug!(error = %e, "Response dispatcher: session closed");

@@ -574,9 +574,17 @@ After sending, call `get_message_async` to wait for an inbound message on the sa
     ```rust
     // Messages arrive via spawn_receiver on the session context
     ctx.spawn_receiver(|mut msg_rx, _| async move {
-        if let Some(Ok(msg)) = msg_rx.recv().await {
-            if let Some(payload) = msg.get_payload().and_then(|c| c.as_application_payload().ok()) {
-                println!("Received: {}", String::from_utf8_lossy(&payload.blob));
+        while let Some(received) = msg_rx.recv().await {
+            match received {
+                Ok(msg) => {
+                    if let Some(payload) = msg.get_payload().and_then(|c| c.as_application_payload().ok()) {
+                        println!("Received: {}", String::from_utf8_lossy(&payload.blob));
+                    }
+                    break;
+                }
+                // a message was dropped, the session is still open
+                Err(SessionError::DecryptionFailed { .. }) => continue,
+                Err(_) => break,
             }
         }
     });
@@ -587,19 +595,31 @@ After sending, call `get_message_async` to wait for an inbound message on the sa
     ```python
     import datetime
 
-    received = await session.get_message_async(
-        timeout=datetime.timedelta(seconds=30)
-    )
+    while True:
+        try:
+            received = await session.get_message_async(
+                timeout=datetime.timedelta(seconds=30)
+            )
+            break
+        except slim_bindings.SlimError.DecryptionFailed:
+            continue  # a message was dropped, the session is still open
     print("Received:", received.payload.decode())
     ```
 
 === "Go"
 
     ```go
-    import "time"
+    import (
+        "errors"
+        "time"
+    )
 
     timeout := 30 * time.Second
     msg, err := session.GetMessageAsync(&timeout)
+    for errors.Is(err, slim.ErrSlimErrorDecryptionFailed) {
+        // a message was dropped, the session is still open
+        msg, err = session.GetMessageAsync(&timeout)
+    }
     if err != nil {
         log.Fatal(err)
     }
@@ -611,7 +631,15 @@ After sending, call `get_message_async` to wait for an inbound message on the sa
     ```java
     import java.time.Duration;
 
-    ReceivedMessage msg = session.getMessage(Duration.ofSeconds(30));
+    ReceivedMessage msg;
+    while (true) {
+        try {
+            msg = session.getMessage(Duration.ofSeconds(30));
+            break;
+        } catch (SlimException.DecryptionFailed e) {
+            // a message was dropped, the session is still open
+        }
+    }
     System.out.println("Received: " + new String(msg.payload()));
     ```
 
@@ -620,28 +648,62 @@ After sending, call `get_message_async` to wait for an inbound message on the sa
     ```kotlin
     import java.time.Duration
 
-    val msg = session.getMessageAsync(Duration.ofSeconds(30))
+    var msg: ReceivedMessage? = null
+    while (msg == null) {
+        try {
+            msg = session.getMessageAsync(Duration.ofSeconds(30))
+        } catch (e: SlimException.DecryptionFailed) {
+            // a message was dropped, the session is still open
+        }
+    }
     println("Received: " + String(msg.payload))
     ```
 
 === "Node.js"
 
     ```typescript
-    const msg = await session.getMessageAsync(30000); // timeout in milliseconds
+    let msg;
+    while (!msg) {
+        try {
+            msg = await session.getMessageAsync(30000); // timeout in milliseconds
+        } catch (e) {
+            // a message was dropped, the session is still open
+            if (!SlimError.DecryptionFailed.instanceOf(e)) throw e;
+        }
+    }
     console.log("Received:", Buffer.from(msg.payload).toString());
     ```
 
 === ".NET"
 
     ```csharp
-    var msg = await session.GetMessageAsync(TimeSpan.FromSeconds(30));
+    ReceivedMessage? msg = null;
+    while (msg is null)
+    {
+        try
+        {
+            msg = await session.GetMessageAsync(TimeSpan.FromSeconds(30));
+        }
+        catch (SlimException.DecryptionFailed)
+        {
+            // a message was dropped, the session is still open
+        }
+    }
     Console.WriteLine($"Received: {msg.Text}");
     ```
 
 === "React Native"
 
     ```tsx
-    const msg = await session.getMessageAsync(30000);
+    let msg;
+    while (!msg) {
+        try {
+            msg = await session.getMessageAsync(30000);
+        } catch (e) {
+            // a message was dropped, the session is still open
+            if (!SlimError.DecryptionFailed.instanceOf(e)) throw e;
+        }
+    }
     const text = String.fromCharCode(...new Uint8Array(msg.payload));
     console.log("Received:", text);
     ```
