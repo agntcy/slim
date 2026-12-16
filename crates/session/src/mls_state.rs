@@ -705,11 +705,15 @@ where
     /// joiner is added.
     pub(crate) async fn joiner_identity(&self, msg: &Message) -> Result<Vec<u8>, SessionError> {
         let payload = msg.extract_join_reply()?;
-        Ok(self
-            .common
-            .mls
-            .key_package_identity(payload.key_package())
-            .await?)
+        self.key_package_identity(payload.key_package()).await
+    }
+
+    /// The verified identity in a key package, read without adding it to the group.
+    pub(crate) async fn key_package_identity(
+        &self,
+        key_package: &[u8],
+    ) -> Result<Vec<u8>, SessionError> {
+        Ok(self.common.mls.key_package_identity(key_package).await?)
     }
 
     pub(crate) async fn add_participant(
