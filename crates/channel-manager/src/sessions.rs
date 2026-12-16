@@ -242,6 +242,31 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn the_monitor_runs_on_after_a_dropped_message() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let monitor = spawn_session_event_monitor("test/channel/1".to_string(), rx);
+
+        tx.send(Err(SessionError::DecryptionFailed {
+            sender: Box::new(DatapathName::from_strings(["org", "ns", "participant"]).with_id(1)),
+            message_id: 1,
+            suppressed: 0,
+            cause: Box::new(SessionError::SessionClosed),
+        }))
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !monitor.is_finished(),
+            "the monitor ended on a dropped message"
+        );
+
+        tx.send(Err(SessionError::SessionClosed)).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), monitor)
+            .await
+            .expect("a closed session stops the monitor")
+            .unwrap();
+    }
+
     // ── Helper: create a dummy SessionContext for testing ────────────────
 
     /// Build a `SessionContext` backed by a dead `Weak` and a real channel.
