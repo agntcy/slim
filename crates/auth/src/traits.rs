@@ -182,6 +182,10 @@ pub trait Verifier {
     /// issuer). The credential was checked with [`Verifier::verify_key_binding`] when the
     /// member was admitted.
     ///
+    /// None of the verifiers in this crate (JWT, OIDC, SPIRE, shared secret) overrides this
+    /// method, so they keep rejecting expired tokens. Only a verifier that implements it
+    /// takes them.
+    ///
     /// The default is [`Verifier::get_subject`], which keeps expiry enforced.
     fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
         self.get_subject(token)
@@ -190,6 +194,11 @@ pub trait Verifier {
     /// [`Verifier::verify_key_binding`] for a credential that is in the tree of a group
     /// a new member joins, which the joiner checks leaf by leaf. A verifier may accept
     /// an expired token here, as it may in [`Verifier::get_member_subject`].
+    ///
+    /// The tree includes the leaf of the member that created the group or signed the
+    /// invitation, whom no other member admitted. For those leaves an expired token is
+    /// accepted as well, so the freshness of the inviter rests on the verification of
+    /// the control messages that carry the invitation.
     ///
     /// The default is [`Verifier::verify_key_binding`], which keeps expiry enforced.
     fn verify_member_key_binding(
