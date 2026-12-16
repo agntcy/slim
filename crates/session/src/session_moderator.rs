@@ -1065,6 +1065,35 @@ where
         Ok(false)
     }
 
+    /// Whether to drop a rejoin request that isn't from the member it names: it must name its
+    /// sender and, with MLS, carry a key package whose identity derives the sender's name id.
+    /// Otherwise a member could have another member's leaf replaced with its own.
+    async fn rejects_rejoin_request(
+        &self,
+        msg: &Message,
+        named: &ProtoName,
+        key_package: &[u8],
+    ) -> Result<bool, SessionError> {
+        let mode = self.common.settings.identity_binding;
+        if mode == IdentityBinding::Off {
+            return Ok(false);
+        }
+        let source = msg.get_source();
+        if !same_name(named, &source) {
+            let what = "rejoin request naming a participant other than its sender";
+            return Ok(binding_mismatch(mode, what, msg, None));
+        }
+        if let Some(mls_state) = &self.mls_state {
+            let identity = maybe_await!(mls_state.key_package_identity(key_package))?;
+            let sub = String::from_utf8_lossy(&identity);
+            if name_id::app_id(&sub) != source.id() {
+                let what = "rejoin request whose key package identity doesn't derive its name id";
+                return Ok(binding_mismatch(mode, what, msg, Some(&sub)));
+            }
+        }
+        Ok(false)
+    }
+
     async fn on_join_reply(&mut self, msg: Message) -> Result<SessionOutput, SessionError> {
         // A failure here (e.g. the joiner's MLS key package is rejected) ends
         // the AddParticipant task. Without this the error was only logged by
@@ -1746,6 +1775,12 @@ where
             .as_ref()
             .ok_or(SessionError::MalformedParticipant)?
             .clone();
+        if self
+            .rejects_rejoin_request(&msg, &participant_name, &rejoin_payload.key_package)
+            .await?
+        {
+            return Ok(SessionOutput::new());
+        }
         let mut name_no_id = participant_name.clone();
         name_no_id.reset_id();
 
@@ -2925,6 +2960,149 @@ mod tests {
                 .unwrap();
             let result = moderator.rejects_join_reply(&reply).await.unwrap();
             assert_eq!(result, rejected, "join reply from {name}");
+        }
+    }
+
+    /// A rejoin request from `source` that names `named` and carries `key_package`.
+    fn rejoin_from(source: &ProtoName, named: &ProtoName, key_package: Vec<u8>) -> Message {
+        Message::builder()
+            .source(source.clone())
+            .destination(make_name(&["local", "moderator", "v1"]).with_id(100))
+            .identity("")
+            .forward_to(0)
+            .incoming_conn(12345)
+            .session_type(ProtoSessionType::Multicast)
+            .session_message_type(ProtoSessionMessageType::RejoinRequest)
+            .session_id(1)
+            .message_id(7)
+            .payload(
+                CommandPayload::builder()
+                    .rejoin_request(named.clone(), key_package)
+                    .as_content(),
+            )
+            .build_publish()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_rejoin_request_must_name_its_sender() {
+        let (mut moderator, _rx_slim, _rx_session_layer) = setup_moderator();
+        moderator.common.settings.identity_binding = IdentityBinding::Enforce;
+        let member = make_name(&["org", "ns", "member"]).with_id(42);
+        let other = make_name(&["org", "ns", "member"]).with_id(43);
+
+        let own = rejoin_from(&member, &member, vec![]);
+        assert!(
+            !moderator
+                .rejects_rejoin_request(&own, &member, &[])
+                .await
+                .unwrap()
+        );
+        let naming_other = rejoin_from(&member, &other, vec![]);
+        assert!(
+            moderator
+                .rejects_rejoin_request(&naming_other, &other, &[])
+                .await
+                .unwrap()
+        );
+
+        moderator.common.settings.identity_binding = IdentityBinding::Warn;
+        assert!(
+            !moderator
+                .rejects_rejoin_request(&naming_other, &other, &[])
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejoin_request_naming_another_member_leaves_that_member_alone() {
+        let (mut moderator, _rx_slim, _rx_session_layer) = setup_moderator();
+        moderator.init().await.unwrap();
+        moderator.common.settings.identity_binding = IdentityBinding::Enforce;
+
+        let victim = make_name(&["victim", "app", "v1"]).with_id(500);
+        let mallory = make_name(&["mallory", "app", "v1"]).with_id(501);
+        let mut victim_key = victim.clone();
+        victim_key.reset_id();
+        let mut entry = Participant::new(victim.clone(), ParticipantSettings::bidirectional());
+        entry.status = ParticipantState::Offline as i32;
+        moderator.group_list.insert(victim_key.clone(), entry);
+
+        let output = moderator
+            .on_rejoin_request(rejoin_from(&mallory, &victim, vec![]))
+            .await
+            .unwrap();
+
+        assert!(output.is_empty());
+        assert!(moderator.current_task.is_none());
+        assert_eq!(
+            moderator.group_list[&victim_key].status,
+            ParticipantState::Offline as i32
+        );
+    }
+
+    #[tokio::test]
+    async fn with_mls_a_rejoin_request_needs_a_key_package_for_its_name_id() {
+        use slim_auth::shared_secret::SharedSecret;
+        use slim_mls::mls::Mls;
+        const SECRET: &str = "kjandjansdiasb8udaijdniasdaindasndasndasndasndasndasndasndas";
+
+        let source = make_name(&["local", "moderator", "v1"]).with_id(100);
+        let readable = make_name(&["remote", "participant", "v1"]);
+        let (tx_slim, _rx_slim) = mpsc::channel(16);
+        let (tx_app, _rx_app) = mpsc::unbounded_channel();
+        let (tx_session, _rx_session) = mpsc::channel(16);
+        let (tx_session_layer, _rx_session_layer) = mpsc::channel(16);
+        let settings = SessionSettings {
+            id: 1,
+            generation: 0,
+            source: source.clone(),
+            destination: readable.clone(),
+            control: readable.clone(),
+            config: SessionConfig {
+                session_type: ProtoSessionType::PointToPoint,
+                max_retries: Some(3),
+                interval: Some(std::time::Duration::from_secs(1)),
+                mls_settings: Some(MlsSettings::default()),
+                initiator: true,
+                metadata: Default::default(),
+            },
+            direction: Direction::Bidirectional,
+            slim_tx: tx_slim.clone(),
+            app_tx: tx_app,
+            tx_session,
+            tx_to_session_layer: tx_session_layer,
+            identity_provider: SharedSecret::new("moderator", SECRET).unwrap(),
+            identity_verifier: SharedSecret::new("moderator", SECRET).unwrap(),
+            graceful_shutdown_timeout: None,
+            subscription_manager: crate::subscription_manager::SubscriptionManager::new(tx_slim),
+            service_id: String::new(),
+            max_seen_control_message_ids_size: DEFAULT_MAX_SEEN_CONTROL_MESSAGE_IDS_SIZE,
+            kv_store: None,
+            group_storage: None,
+            enforce_pqc: false,
+            identity_binding: IdentityBinding::Enforce,
+        };
+        let mut moderator = SessionModerator::new(MockInnerHandler::new(), settings);
+        moderator.init().await.unwrap();
+
+        let member = SharedSecret::new("member", SECRET).unwrap();
+        let mut member_mls = Mls::new(member.clone(), member.clone());
+        member_mls.initialize().await.unwrap();
+        let key_package = member_mls.generate_key_package().unwrap();
+        let member_name = readable
+            .clone()
+            .with_id(name_id::app_id(&member.get_id().unwrap()));
+        let other_name = readable.with_id(7);
+
+        for (name, rejected) in [(&member_name, false), (&other_name, true)] {
+            let request = rejoin_from(name, name, key_package.clone());
+            let result = moderator
+                .rejects_rejoin_request(&request, name, &key_package)
+                .await
+                .unwrap();
+            assert_eq!(result, rejected, "rejoin request from {name}");
         }
     }
 
