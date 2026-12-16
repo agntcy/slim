@@ -191,6 +191,8 @@ fn handle_session_error(channel_name: &str, error: &SessionError) -> bool {
             // Timeout — continue listening
             true
         }
+        // A message was dropped; the session is still open
+        SessionError::DecryptionFailed { .. } => true,
         _ => {
             // Fatal session error — stop the monitor
             error!(
@@ -223,6 +225,46 @@ mod tests {
             "test/channel/1",
             &SessionError::ReceiveTimeout
         ));
+    }
+
+    #[test]
+    fn test_decryption_failed_continues_and_a_closed_session_stops() {
+        let err = SessionError::DecryptionFailed {
+            sender: Box::new(DatapathName::from_strings(["org", "ns", "participant"]).with_id(1)),
+            message_id: 1,
+            suppressed: 0,
+            cause: Box::new(SessionError::SessionClosed),
+        };
+        assert!(handle_session_error("test/channel/1", &err));
+        assert!(!handle_session_error(
+            "test/channel/1",
+            &SessionError::SessionClosed
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_monitor_runs_on_after_a_dropped_message() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let monitor = spawn_session_event_monitor("test/channel/1".to_string(), rx);
+
+        tx.send(Err(SessionError::DecryptionFailed {
+            sender: Box::new(DatapathName::from_strings(["org", "ns", "participant"]).with_id(1)),
+            message_id: 1,
+            suppressed: 0,
+            cause: Box::new(SessionError::SessionClosed),
+        }))
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !monitor.is_finished(),
+            "the monitor ended on a dropped message"
+        );
+
+        tx.send(Err(SessionError::SessionClosed)).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), monitor)
+            .await
+            .expect("a closed session stops the monitor")
+            .unwrap();
     }
 
     // ── Helper: create a dummy SessionContext for testing ────────────────

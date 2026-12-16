@@ -61,6 +61,9 @@ fn strip_reserved_metadata(msg: &mut SessionMessage) {
     }
 }
 
+/// The control messages seen from each remote sender, by type and id.
+type SeenControlMessages = LruCache<ProtoName, LruCache<(u32, ProtoSessionMessageType), ()>>;
+
 /// What [`verify_identity`] established about a control message.
 pub(crate) struct VerifiedControl {
     /// The sender's verified token claims.
@@ -403,7 +406,7 @@ impl SessionController {
     async fn verify_and_check_replay<P, V, M>(
         msg: &Message,
         settings: &SessionSettings<P, V, M>,
-        seen_control_message_ids: &mut LruCache<ProtoName, LruCache<u32, ()>>,
+        seen_control_message_ids: &mut SeenControlMessages,
         peer_identity: &OnceLock<PeerIdentity>,
         peers: &PeerIdentities,
     ) -> Result<(), SessionError>
@@ -539,7 +542,8 @@ impl SessionController {
             return Ok(());
         }
 
-        // 2. Replay check for signed control messages (keyed by session message_id).
+        // 2. Replay check for signed control messages, keyed by message type and id: a reply
+        // or an ack carries the id of the message it answers, which its sender may have sent.
         if msg_type.is_command_message() {
             let sender = msg.get_source();
             let message_id = msg.get_session_header().get_message_id();
@@ -556,7 +560,7 @@ impl SessionController {
                 );
             }
             let inner = seen_control_message_ids.get_mut(&sender).unwrap();
-            if inner.put(message_id, ()).is_some() {
+            if inner.put((message_id, msg_type), ()).is_some() {
                 return Err(SessionError::ControlMessageReplay { message_id });
             }
         }
@@ -605,7 +609,7 @@ impl SessionController {
         let mut shutdown_deadline = std::pin::pin!(crate::runtime::infinite_sleep());
 
         // Seen control-message ids per remote sender (E2E replay protection).
-        let mut seen_control_message_ids: LruCache<ProtoName, LruCache<u32, ()>> =
+        let mut seen_control_message_ids: SeenControlMessages =
             LruCache::new(NonZeroUsize::new(MAX_SEEN_CONTROL_MESSAGE_SENDERS_SIZE).unwrap());
 
         loop {
@@ -3250,6 +3254,47 @@ mod tests {
         assert!(result.is_ok(), "rejected: {:?}", result.err());
         let identity = identity.expect("peer identity not recorded");
         assert_eq!(identity.subject(), peer.get_id().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_ack_may_carry_the_id_of_a_request_its_sender_made() {
+        let peer = SharedSecret::new("peer", SHARED_SECRET).unwrap();
+        let from_peer =
+            |message_type| signed_from(&peer, own_name(&peer), message_type, join_payload());
+        let request = from_peer(ProtoSessionMessageType::RejoinRequest);
+        let ack = from_peer(ProtoSessionMessageType::GroupAck);
+
+        let mut settings = create_test_settings(None);
+        settings.config.mls_settings = Some(MlsSettings::default());
+        let mut seen = LruCache::new(NonZeroUsize::new(8).unwrap());
+        let peer_identity = OnceLock::new();
+        let peers = PeerIdentities::default();
+
+        for msg in [&request, &ack] {
+            let result = SessionController::verify_and_check_replay(
+                msg,
+                &settings,
+                &mut seen,
+                &peer_identity,
+                &peers,
+            )
+            .await;
+            assert!(result.is_ok(), "{result:?}");
+        }
+        for msg in [&request, &ack] {
+            let result = SessionController::verify_and_check_replay(
+                msg,
+                &settings,
+                &mut seen,
+                &peer_identity,
+                &peers,
+            )
+            .await;
+            assert!(
+                matches!(result, Err(SessionError::ControlMessageReplay { .. })),
+                "{result:?}"
+            );
+        }
     }
 
     /// `org/ns/peer` with the id `peer`'s identity derives.

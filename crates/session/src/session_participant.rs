@@ -198,8 +198,10 @@ where
 
                     if direction == MessageDirection::North
                         && let Some(mls_state) = &mut self.mls_state
+                        && let Err(err) =
+                            maybe_await!(mls_state.process_message(&mut message, direction))
                     {
-                        maybe_await!(mls_state.process_message(&mut message, direction))?;
+                        return Ok(mls_state.decryption_failure(&message, err));
                     }
 
                     let inner_output = self
@@ -2165,6 +2167,60 @@ mod tests {
             second_sub.is_err(),
             "Second join should not send any messages"
         );
+    }
+
+    #[tokio::test]
+    async fn a_message_that_cannot_be_decrypted_is_dropped_and_reported() {
+        let (mut participant, _rx_slim, _rx_session_layer, _rx_session) =
+            setup_participant(ProtoSessionType::PointToPoint);
+        participant.mls_state = Some(MlsState {
+            mls: slim_mls::mls::Mls::new(MockTokenProvider, MockVerifier),
+            group: vec![],
+            last_mls_msg_id: 0,
+            stored_commits_proposals: Default::default(),
+            header_integrity_validation_percent: 100,
+            identity_binding: slim_auth::identity_binding::IdentityBinding::Warn,
+            decryption_reports: Default::default(),
+        });
+        let sender = make_name(&["remote", "participant", "v1"]).with_id(100);
+        let msg = Message::builder()
+            .source(sender.clone())
+            .destination(participant.common.settings.source.clone())
+            .identity("")
+            .forward_to(0)
+            .session_type(ProtoSessionType::PointToPoint)
+            .session_message_type(ProtoSessionMessageType::Msg)
+            .session_id(1)
+            .message_id(42)
+            .application_payload("application/octet-stream", vec![1, 2, 3, 4])
+            .build_publish()
+            .unwrap();
+
+        let output = participant
+            .on_message(SessionMessage::OnMessage {
+                message: msg,
+                direction: crate::MessageDirection::North,
+                ack_tx: None,
+            })
+            .await
+            .unwrap();
+
+        // The application hears of it, in place of the message, and nothing is acked.
+        assert_eq!(output.messages.len(), 1);
+        let OutboundMessage::ToApp(Err(SessionError::DecryptionFailed {
+            sender: from,
+            message_id,
+            suppressed,
+            cause,
+        })) = &output.messages[0]
+        else {
+            panic!("expected a decryption failure for the application");
+        };
+        assert_eq!(**from, sender);
+        assert_eq!(*message_id, 42);
+        assert_eq!(*suppressed, 0);
+        assert!(matches!(**cause, SessionError::MlsOp(_)));
+        assert_eq!(participant.inner.get_messages_count().await, 0);
     }
 
     #[tokio::test]

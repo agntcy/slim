@@ -8,7 +8,7 @@ use clap::Parser;
 use slim_datapath::api::ProtoName as Name;
 use slim_service::{ServiceError, SlimHeaderFlags};
 use slim_session::session_config::MlsSettings;
-use slim_session::{Notification, SessionConfig};
+use slim_session::{Notification, SessionConfig, SessionError};
 use slim_testing::build_client_service;
 use slim_testing::common::{create_and_subscribe_app, reserve_local_port, run_slim_node};
 use slim_tracing::TracingConfiguration;
@@ -84,6 +84,7 @@ async fn run_participant_task(name: Name, port: u16) -> Result<(), ServiceError>
                                                         } else { error!("error parsing message blob"); }
                                                     }
                                                 }
+                                                Some(Err(SessionError::DecryptionFailed { .. })) => continue,
                                                 Some(Err(e)) => {
                                                     error!("session receiver error: {:?}", e);
                                                     break;

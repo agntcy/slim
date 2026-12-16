@@ -86,6 +86,20 @@ impl OidcTokenCache {
         None
     }
 
+    /// Expiry of the token [`Self::get`] returns for `key`, in seconds since UNIX epoch.
+    fn expiry(&self, key: &str) -> Option<u64> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::from_secs(0))
+            .as_secs();
+
+        self.entries
+            .read()
+            .get(key)
+            .filter(|entry| entry.expiry > now + REFRESH_BUFFER_SECONDS)
+            .map(|entry| entry.expiry)
+    }
+
     /// Get tokens that need to be refreshed
     fn get_tokens_needing_refresh(&self) -> Vec<String> {
         let now = SystemTime::now()
@@ -401,6 +415,12 @@ impl TokenProvider for OidcTokenProvider {
         _public_key: Vec<u8>,
     ) -> Result<(), AuthError> {
         Err(AuthError::MlsNotSupported)
+    }
+
+    fn credential_expires_at(&self) -> Option<std::time::SystemTime> {
+        self.token_cache
+            .expiry(&self.get_cache_key())
+            .map(crate::traits::unix_time)
     }
 }
 
@@ -756,6 +776,45 @@ mod tests {
 
     // Use the test utilities from the testutils module
     use slim_testing::utils::{TestClaims, setup_oidc_mock_server, setup_test_jwt_resolver};
+
+    #[tokio::test]
+    async fn credential_expires_at_is_the_cached_token_expiry() {
+        slim_config::tls::provider::initialize_crypto_provider();
+
+        let (_mock_server, issuer_url, _) = setup_oidc_mock_server().await;
+        let mut provider = OidcTokenProvider::new(OidcProviderConfig {
+            client_id: "test-client-id".to_string(),
+            client_secret: "test-client-secret".to_string(),
+            issuer_url,
+            scope: None,
+            timeout: None,
+        })
+        .unwrap();
+        assert_eq!(provider.credential_expires_at(), None);
+
+        provider.initialize().await.unwrap();
+        let remaining = provider
+            .credential_expires_at()
+            .unwrap()
+            .duration_since(SystemTime::now())
+            .unwrap();
+        assert!(remaining > Duration::from_secs(3500) && remaining <= Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn a_token_about_to_lapse_has_no_expiry() {
+        let cache = OidcTokenCache::new();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        cache.store("lapsing", "t", now + REFRESH_BUFFER_SECONDS, now);
+        cache.store("fresh", "t", now + 3600, now + 2400);
+
+        assert_eq!(cache.expiry("lapsing"), None);
+        assert_eq!(cache.expiry("fresh"), Some(now + 3600));
+        assert_eq!(cache.expiry("absent"), None);
+    }
 
     #[tokio::test]
     async fn test_oidc_token_provider_client_credentials_flow() {

@@ -385,6 +385,13 @@ impl TokenProvider for OidcClientProvider {
     ) -> Result<(), AuthError> {
         Err(AuthError::MlsNotSupported)
     }
+
+    fn credential_expires_at(&self) -> Option<std::time::SystemTime> {
+        match self {
+            OidcClientProvider::ClientCredentials(p) => p.credential_expires_at(),
+            OidcClientProvider::RefreshToken(p) => p.credential_expires_at(),
+        }
+    }
 }
 
 /// Round-trippable view of `~/.slimctl/credentials.yaml`.
