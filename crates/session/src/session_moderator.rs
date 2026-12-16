@@ -1099,6 +1099,14 @@ where
         Ok(false)
     }
 
+    /// Whether a rejoin request of `member` waits for the moderator to be idle.
+    fn rejoin_queued(&self, member: &ProtoName) -> bool {
+        self.tasks_todo.iter().any(|(queued, _)| {
+            queued.get_session_message_type() == ProtoSessionMessageType::RejoinRequest
+                && queued.get_source().match_prefix(member)
+        })
+    }
+
     /// Whether the member was rejoined while online less than [`MIN_REJOIN_INTERVAL`] ago.
     fn rejoined_recently(&mut self, member: &ProtoName) -> bool {
         let now = web_time::Instant::now();
@@ -1158,8 +1166,14 @@ where
         if self.mls_state.is_none() || self.common.processing_state != ProcessingState::Active {
             return SessionOutput::new();
         }
-        let Some(member) = self.deadlines.due().into_iter().next() else {
+        let due = self.deadlines.due();
+        if due.is_empty() {
             self.deadlines.rearm();
+            return SessionOutput::new();
+        }
+        // A member whose renewal waits for its turn is not removed for being late.
+        let Some(member) = due.into_iter().find(|member| !self.rejoin_queued(member)) else {
+            self.deadlines.retry();
             return SessionOutput::new();
         };
         if self.current_task.is_some() {
@@ -2011,18 +2025,24 @@ where
             debug!(from = %participant_name, "rejoin request from online participant — epoch mismatch implied by key_package, processing");
         }
 
-        // 2. Check if there is a current task
-        if self.current_task.is_some() {
-            // 3. Drop the message — the participant will retry
-            debug!(from = %participant_name, "moderator is busy, dropping rejoin request (participant will retry)");
-            return Ok(SessionOutput::new());
-        }
-
         // An online member that was rejoined a moment ago has no reason to ask again.
         if participant_entry.status == ParticipantState::Online as i32
             && self.rejoined_recently(&name_no_id)
         {
             debug!(from = %participant_name, "rejoin request too soon after the last one, dropping");
+            return Ok(SessionOutput::new());
+        }
+
+        // 2. Check if there is a current task
+        if self.current_task.is_some() {
+            // 3. Wait for it. The request cannot be sent again under the same id, which the
+            // replay check drops.
+            if self.rejoin_queued(&name_no_id) {
+                debug!(from = %participant_name, "moderator is busy, a rejoin request is already waiting");
+            } else {
+                debug!(from = %participant_name, "moderator is busy, rejoin request waits for its turn");
+                self.tasks_todo.push_back((msg, None));
+            }
             return Ok(SessionOutput::new());
         }
 
@@ -3534,6 +3554,75 @@ mod tests {
         moderator.current_task = None;
         moderator.remove_unrenewed().await;
         assert_eq!(epoch(&moderator), before + 1);
+        assert!(!moderator.group_list.contains_key(&unnamed(&a)));
+    }
+
+    #[tokio::test]
+    async fn a_rejoin_request_that_finds_the_moderator_busy_is_served_when_it_is_free() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        moderator.common.settings.identity_binding = IdentityBinding::Off;
+        let a = join(&mut moderator, "a", false).await;
+        let b = join(&mut moderator, "b", false).await;
+        moderator.current_task = Some(ModeratorTask::UpdateLocalStatus());
+        let before = epoch(&moderator);
+
+        let (_, _mls, renewed) = joining_member("a").await;
+        assert!(
+            moderator
+                .on_rejoin_request(rejoin_from(&a, &a, renewed))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(moderator.tasks_todo.len(), 1);
+
+        // One request per member waits, whatever id it comes with.
+        let (_, _mls, again) = joining_member("a").await;
+        let mut second = rejoin_from(&a, &a, again);
+        second.set_message_id(8);
+        moderator.on_rejoin_request(second).await.unwrap();
+        assert_eq!(moderator.tasks_todo.len(), 1);
+        let (_, _mls, other) = joining_member("b").await;
+        moderator
+            .on_rejoin_request(rejoin_from(&b, &b, other))
+            .await
+            .unwrap();
+        assert_eq!(moderator.tasks_todo.len(), 2);
+        assert_eq!(epoch(&moderator), before);
+
+        moderator.current_task = None;
+        let (queued, _) = moderator.tasks_todo.pop_front().unwrap();
+        assert_eq!(queued.get_source(), a);
+        let output = moderator.on_rejoin_request(queued).await.unwrap();
+        assert!(!output.is_empty());
+        assert_eq!(epoch(&moderator), before + 1);
+    }
+
+    #[tokio::test]
+    async fn a_member_whose_renewal_waits_for_the_moderator_is_not_removed() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        moderator.common.settings.identity_binding = IdentityBinding::Off;
+        let offset = skewed_deadlines(&mut moderator);
+        let a = join(&mut moderator, "a", true).await;
+        set(&offset, 3400);
+        moderator.current_task = Some(ModeratorTask::UpdateLocalStatus());
+        let (_, _mls, renewed) = joining_member("a").await;
+        moderator
+            .on_rejoin_request(rejoin_from(&a, &a, renewed))
+            .await
+            .unwrap();
+        assert_eq!(moderator.tasks_todo.len(), 1);
+
+        moderator.current_task = None;
+        let before = epoch(&moderator);
+        assert!(moderator.remove_unrenewed().await.is_empty());
+        assert_eq!(epoch(&moderator), before);
+        assert!(moderator.group_list.contains_key(&unnamed(&a)));
+        assert_eq!(moderator.deadlines.due(), vec![unnamed(&a)]);
+
+        // Without its request waiting, the member is removed.
+        moderator.tasks_todo.clear();
+        moderator.remove_unrenewed().await;
         assert!(!moderator.group_list.contains_key(&unnamed(&a)));
     }
 
@@ -5202,9 +5291,10 @@ mod tests {
         .await;
         assert!(result.is_ok());
 
-        // Should produce no output (dropped)
+        // Should produce no output: the request waits for the moderator
         let output = result.unwrap();
         assert!(output.is_empty());
+        assert_eq!(moderator.tasks_todo.len(), 1);
 
         // Task should still be the old one
         assert!(matches!(
