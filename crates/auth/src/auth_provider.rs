@@ -453,6 +453,10 @@ impl Verifier for AuthVerifier {
     ) -> Result<(), AuthError> {
         dispatch_verifier!(self, v => v.verify_member_key_binding(token, public_key))
     }
+
+    fn member_credential_expires_at(&self, token: impl AsRef<str>) -> Option<SystemTime> {
+        dispatch_verifier!(self, v => v.member_credential_expires_at(token))
+    }
 }
 
 /// Convenience constructors and utility methods for [`AuthProvider`]
@@ -628,6 +632,20 @@ mod tests {
             }
             _ => panic!("Expected SharedSecret variant"),
         }
+    }
+
+    #[test]
+    fn a_members_credential_expiry_goes_through_the_built_in_verifiers() {
+        let provider = AuthProvider::shared_secret_from_str("test-id", TEST_SECRET).unwrap();
+        let verifier = AuthVerifier::shared_secret_from_str("test-id", TEST_SECRET).unwrap();
+        let token = provider.get_token().unwrap();
+
+        let expiry = verifier.member_credential_expires_at(&token).unwrap();
+        let issued = provider.credential_expires_at().unwrap();
+        assert!(
+            issued.duration_since(expiry).unwrap_or_default() <= std::time::Duration::from_secs(1)
+        );
+        assert_eq!(verifier.member_credential_expires_at("not-a-token"), None);
     }
 
     #[test]
