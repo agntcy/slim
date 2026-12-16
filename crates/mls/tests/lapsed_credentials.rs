@@ -5,9 +5,14 @@
 //! rejects expired tokens can still take a new member into such a group and
 //! process the commits of a member whose credential expired, as long as every
 //! credential that enters the group is current.
+//!
+//! One that does not accept a lapsed credential of a member cannot take the leaf out of the
+//! group once it lapsed: nobody can be added or rejoined while it is in the tree, and the
+//! members cannot process its removal. The leaf has to be removed before it lapses.
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -30,6 +35,15 @@ impl Clock {
     fn lapse(&self) {
         let minted = self.minted.lock().clone();
         self.lapsed.lock().extend(minted);
+    }
+
+    /// Lapse the tokens minted so far for the member `id`.
+    fn lapse_member(&self, id: &str) {
+        let prefix = format!("{id}:");
+        let minted = self.minted.lock().clone();
+        self.lapsed
+            .lock()
+            .extend(minted.into_iter().filter(|t| t.starts_with(&prefix)));
     }
 }
 
@@ -138,6 +152,10 @@ impl Verifier for Lapsing {
         } else {
             self.get_subject(token)
         }
+    }
+
+    fn member_credential_expires_at(&self, token: impl AsRef<str>) -> Option<SystemTime> {
+        self.inner.member_credential_expires_at(token)
     }
 
     fn verify_member_key_binding(
@@ -521,4 +539,229 @@ async fn a_stale_credential_from_the_provider_fails_the_commit_and_leaves_the_gr
     let removed = alice.mls.remove_member(bob.id.as_bytes()).unwrap();
     carol.mls.process_commit(&removed).unwrap();
     assert_same_epoch(&alice, &carol);
+}
+
+#[tokio::test]
+async fn a_member_renews_its_credential_with_a_commit_of_its_own() {
+    let (mut alice, mut bob, mut carol, clock) = trio(false, false).await;
+    let minted = clock.minted.lock().len();
+
+    let commit = bob.mls.renew_credential().unwrap();
+    alice.mls.process_commit(&commit).unwrap();
+    carol.mls.process_commit(&commit).unwrap();
+
+    assert!(clock.minted.lock().len() > minted);
+    assert_same_epoch(&alice, &bob);
+    assert_same_epoch(&alice, &carol);
+    let sealed = bob.mls.encrypt_message(b"renewed", vec![]).unwrap();
+    let (opened, _) = carol.mls.decrypt_message(&sealed).unwrap();
+    assert_eq!(opened, b"renewed");
+}
+
+#[tokio::test]
+async fn a_member_whose_credential_lapsed_renews_it() {
+    let (mut alice, mut bob, mut carol, _clock) = trio(true, true).await;
+
+    let commit = bob.mls.renew_credential().unwrap();
+    alice.mls.process_commit(&commit).unwrap();
+    carol.mls.process_commit(&commit).unwrap();
+
+    assert_same_epoch(&alice, &bob);
+    assert_same_epoch(&alice, &carol);
+}
+
+/// Alice's group with Bob and Carol, in which only Bob's credential has lapsed. Everybody
+/// verifies strictly, except Alice if `lenient_moderator`.
+async fn group_with_a_lapsed_member(lenient_moderator: bool) -> (Member, Member, Member, Clock) {
+    let clock = Clock::default();
+    let mut alice = member("alice", &clock, lenient_moderator).await;
+    let mut bob = member("bob", &clock, false).await;
+    let mut carol = member("carol", &clock, false).await;
+    alice.mls.create_group().unwrap();
+    let added = alice
+        .mls
+        .add_member(&bob.mls.generate_key_package().unwrap())
+        .unwrap();
+    bob.mls.process_welcome(&added.welcome_message).unwrap();
+    let added = alice
+        .mls
+        .add_member(&carol.mls.generate_key_package().unwrap())
+        .unwrap();
+    bob.mls.process_commit(&added.commit_message).unwrap();
+    carol.mls.process_welcome(&added.welcome_message).unwrap();
+    clock.lapse_member(&bob.id);
+    (alice, bob, carol, clock)
+}
+
+#[tokio::test]
+async fn a_strict_group_admits_nobody_while_a_leaf_has_lapsed() {
+    let (mut alice, _bob, _carol, clock) = group_with_a_lapsed_member(false).await;
+    let dave = member("dave", &clock, false).await;
+
+    let err = alice
+        .mls
+        .add_member(&dave.mls.generate_key_package().unwrap())
+        .err()
+        .expect("the member should be refused");
+    assert!(
+        format!("{err:?}").contains("could not get subject"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_strict_group_cannot_remove_or_rejoin_the_member_whose_leaf_lapsed() {
+    let (mut alice, bob, _carol, clock) = group_with_a_lapsed_member(false).await;
+    let bob_again = member("bob", &clock, false).await;
+
+    assert!(alice.mls.remove_member(bob.id.as_bytes()).is_err());
+    assert!(
+        alice
+            .mls
+            .rejoin_member(
+                bob.id.as_bytes(),
+                &bob_again.mls.generate_key_package().unwrap()
+            )
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_strict_group_removes_another_member_while_a_leaf_has_lapsed() {
+    let (mut alice, mut bob, carol, _clock) = group_with_a_lapsed_member(false).await;
+
+    let removed = alice.mls.remove_member(carol.id.as_bytes()).unwrap();
+    bob.mls.process_commit(&removed).unwrap();
+    assert_same_epoch(&alice, &bob);
+}
+
+#[tokio::test]
+async fn members_with_a_strict_verifier_cannot_process_the_removal_of_a_lapsed_leaf() {
+    // Whoever commits the removal, the others look the removed leaf up too.
+    let (mut alice, bob, mut carol, _clock) = group_with_a_lapsed_member(true).await;
+    let epoch = alice.mls.get_epoch();
+
+    let removed = alice.mls.remove_member(bob.id.as_bytes()).unwrap();
+    assert_ne!(alice.mls.get_epoch(), epoch);
+
+    assert!(carol.mls.process_commit(&removed).is_err());
+}
+
+#[tokio::test]
+async fn a_member_with_a_strict_verifier_cannot_join_a_group_with_a_lapsed_leaf() {
+    let (mut alice, _bob, mut carol, clock) = group_with_a_lapsed_member(true).await;
+    let mut dave = member("dave", &clock, false).await;
+
+    let added = alice
+        .mls
+        .add_member(&dave.mls.generate_key_package().unwrap())
+        .unwrap();
+    carol.mls.process_commit(&added.commit_message).unwrap();
+    assert!(dave.mls.process_welcome(&added.welcome_message).is_err());
+}
+
+#[tokio::test]
+async fn members_with_a_strict_verifier_cannot_process_the_rejoin_of_a_lapsed_leaf() {
+    let (mut alice, bob, mut carol, clock) = group_with_a_lapsed_member(true).await;
+    let mut bob_again = member("bob", &clock, false).await;
+
+    let rejoined = alice
+        .mls
+        .rejoin_member(
+            bob.id.as_bytes(),
+            &bob_again.mls.generate_key_package().unwrap(),
+        )
+        .unwrap();
+    bob_again
+        .mls
+        .process_welcome(&rejoined.welcome_message)
+        .unwrap();
+    assert!(carol.mls.process_commit(&rejoined.commit_message).is_err());
+}
+
+#[tokio::test]
+async fn a_strict_group_keeps_working_when_a_member_is_removed_before_its_leaf_lapses() {
+    let clock = Clock::default();
+    let mut alice = member("alice", &clock, false).await;
+    let mut bob = member("bob", &clock, false).await;
+    let mut carol = member("carol", &clock, false).await;
+    alice.mls.create_group().unwrap();
+    let added = alice
+        .mls
+        .add_member(&bob.mls.generate_key_package().unwrap())
+        .unwrap();
+    bob.mls.process_welcome(&added.welcome_message).unwrap();
+    let added = alice
+        .mls
+        .add_member(&carol.mls.generate_key_package().unwrap())
+        .unwrap();
+    bob.mls.process_commit(&added.commit_message).unwrap();
+    carol.mls.process_welcome(&added.welcome_message).unwrap();
+
+    let removed = alice.mls.remove_member(bob.id.as_bytes()).unwrap();
+    carol.mls.process_commit(&removed).unwrap();
+    clock.lapse_member(&bob.id);
+
+    let mut dave = member("dave", &clock, false).await;
+    let added = alice
+        .mls
+        .add_member(&dave.mls.generate_key_package().unwrap())
+        .unwrap();
+    carol.mls.process_commit(&added.commit_message).unwrap();
+    dave.mls.process_welcome(&added.welcome_message).unwrap();
+    assert_same_epoch(&alice, &dave);
+}
+
+#[tokio::test]
+async fn a_key_package_reports_when_its_credential_expires() {
+    let clock = Clock::default();
+    let alice = member("alice", &clock, false).await;
+    let bob = member("bob", &clock, false).await;
+
+    let before = SystemTime::now();
+    let key_package = bob.mls.generate_key_package().unwrap();
+    let expiry = alice
+        .mls
+        .key_package_credential_expires_at(&key_package)
+        .unwrap()
+        .expect("the shared secret verifier knows");
+
+    // Tokens of a shared secret are valid for an hour, in whole seconds.
+    let window = Duration::from_secs(3600);
+    assert!(expiry >= before + window - Duration::from_secs(1));
+    assert!(expiry <= SystemTime::now() + window);
+    assert!(
+        alice
+            .mls
+            .key_package_credential_expires_at(b"junk")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn the_roster_reports_when_each_credential_expires() {
+    let (alice, bob, carol, clock) = trio(false, false).await;
+
+    let expiries = alice.mls.member_credential_expiries();
+    let mut ids: Vec<_> = expiries.iter().map(|(id, _)| id.clone()).collect();
+    ids.sort();
+    let mut all = vec![
+        alice.id.clone().into_bytes(),
+        bob.id.clone().into_bytes(),
+        carol.id.clone().into_bytes(),
+    ];
+    all.sort();
+    assert_eq!(ids, all);
+    assert!(expiries.iter().all(|(_, at)| *at > SystemTime::now()));
+
+    // A leaf a strict verifier refuses has no identity to report it under.
+    clock.lapse_member(&bob.id);
+    let ids: Vec<_> = alice
+        .mls
+        .member_credential_expiries()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(!ids.contains(&bob.id.clone().into_bytes()));
 }

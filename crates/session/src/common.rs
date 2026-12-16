@@ -142,6 +142,10 @@ pub enum SessionMessage {
     GetParticipantsList {
         tx: tokio::sync::oneshot::Sender<Vec<(ProtoName, ParticipantState)>>,
     },
+    /// The time has come to try to install a newer credential in this member's MLS leaf.
+    RenewCredential,
+    /// The moderator's time has come to remove a member that did not renew its credential.
+    RemoveUnrenewed,
     /// Deferred cleanup after leave reply has been dispatched.
     /// Performs route/subscription cleanup that must happen after the LeaveReply
     /// is sent (in the return-based output model, dispatch happens after on_message returns).

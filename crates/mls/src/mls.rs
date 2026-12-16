@@ -13,7 +13,7 @@ use mls_rs::{
 };
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashSet, VecDeque};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tracing::debug;
 
 /// Clock skew tolerated between the member that makes a key package and the
@@ -394,6 +394,19 @@ where
 
         Ok(ret)
     }
+
+    /// When the credential in a key package stops being accepted, if the verifier knows.
+    /// The key package is read, not verified.
+    pub fn key_package_credential_expires_at(
+        &self,
+        key_package_bytes: &[u8],
+    ) -> Result<Option<SystemTime>, MlsError> {
+        let key_package = MlsMessage::from_bytes(key_package_bytes)?
+            .into_key_package()
+            .ok_or(MlsError::UnknownPayloadType)?;
+        Ok(SlimIdentityProvider::new(self.identity_verifier.clone())
+            .credential_expires_at(key_package.signing_identity()))
+    }
 }
 
 /// Async MLS operations (sync on native via `is_sync`, async on wasm32).
@@ -505,6 +518,34 @@ where
             .await
     }
 
+    /// When the credential of each member stops being accepted, by identity, for the members
+    /// whose expiry the verifier knows. A member whose identity cannot be resolved, as one whose
+    /// credential a strict verifier refuses, is left out.
+    pub async fn member_credential_expiries(&self) -> Vec<(MlsIdentity, SystemTime)> {
+        let Some(group) = self.group.as_ref() else {
+            return vec![];
+        };
+        let identity_provider = SlimIdentityProvider::new(self.identity_verifier.clone());
+        let mut expiries = vec![];
+        for m in group.roster().members() {
+            let Some(expiry) = identity_provider.credential_expires_at(&m.signing_identity) else {
+                continue;
+            };
+            if let Ok(identity) = identity_provider
+                .identity(&m.signing_identity, &m.extensions)
+                .await
+            {
+                expiries.push((identity, expiry));
+            }
+        }
+        expiries
+    }
+
+    /// Add the member of a key package and commit it.
+    ///
+    /// Refused while a leaf of the group holds a credential the verifier no longer accepts
+    /// for a member, because the member that joins checks every leaf with it and could not
+    /// join. See [`Verifier::get_member_subject`].
     pub async fn add_member(
         &mut self,
         key_package_bytes: &[u8],
@@ -760,6 +801,15 @@ where
         self.persist_if_enabled().await?;
 
         Ok(commit_msg)
+    }
+
+    /// Commits nothing but a new credential for this member, minted now.
+    ///
+    /// An empty commit always carries a path, and with it the new leaf: the other
+    /// members take it as this member's credential from then on.
+    pub async fn renew_credential(&mut self) -> Result<CommitMsg, MlsError> {
+        let identity = self.commit_identity()?;
+        self.commit_pending(identity).await
     }
 
     pub async fn encrypt_message(

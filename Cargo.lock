@@ -506,6 +506,7 @@ dependencies = [
  "tracing-test",
  "trait-variant",
  "twox-hash",
+ "web-time",
 ]
 
 [[package]]
