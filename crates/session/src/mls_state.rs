@@ -4,6 +4,7 @@
 // Standard library imports
 use std::collections::{BTreeMap, HashMap, VecDeque, btree_map::Entry};
 use std::num::NonZeroUsize;
+use std::time::SystemTime;
 
 // Third-party crates
 use lru::LruCache;
@@ -693,6 +694,15 @@ where
         self.next_msg_id += 1;
         self.next_msg_id
     }
+
+    /// When the credential in a key package stops being accepted, if the verifier knows.
+    pub(crate) fn credential_expires_at(&self, key_package: &[u8]) -> Option<SystemTime> {
+        self.common
+            .mls
+            .key_package_credential_expires_at(key_package)
+            .ok()
+            .flatten()
+    }
 }
 
 #[maybe_async::maybe_async]
@@ -779,6 +789,19 @@ where
         self.participants.insert(name.clone(), ret.member_identity);
 
         Ok((ret.commit_message, ret.welcome_message))
+    }
+
+    /// When the credential of each member stops being accepted, by name, as far as the
+    /// verifier knows.
+    pub(crate) async fn member_credential_expiries(&self) -> Vec<(ProtoName, SystemTime)> {
+        let expiries = self.common.mls.member_credential_expiries().await;
+        self.participants
+            .iter()
+            .filter_map(|(name, identity)| {
+                let (_, at) = expiries.iter().find(|(id, _)| id == identity)?;
+                Some((name.clone(), *at))
+            })
+            .collect()
     }
 
     /// Commit a fresh credential in the moderator's own leaf, with no other change to the group.

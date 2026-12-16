@@ -25,7 +25,7 @@ use crate::identity_check::{binding_mismatch, same_name};
 use crate::name_id;
 use crate::{
     common::{MessageDirection, SessionMessage, SessionOutput},
-    credential_renewal::{CredentialRenewal, MIN_REJOIN_INTERVAL},
+    credential_renewal::{CredentialRenewal, MIN_REJOIN_INTERVAL, RenewalDeadlines},
     errors::SessionError,
     mls_state::{MlsModeratorState, MlsState},
     moderator_task::{
@@ -82,6 +82,9 @@ where
     /// when each member, by name without id, was last rejoined while online
     last_rejoin: HashMap<ProtoName, web_time::Instant>,
 
+    /// when to remove each member that has not renewed its credential
+    deadlines: RenewalDeadlines,
+
     /// Inner message handler
     inner: I,
 }
@@ -95,6 +98,7 @@ where
 {
     pub(crate) fn new(inner: I, settings: SessionSettings<P, V, M>) -> Self {
         let renewal = CredentialRenewal::new(settings.tx_session.clone());
+        let deadlines = RenewalDeadlines::new(settings.tx_session.clone());
         let common = SessionControllerCommon::new(settings);
 
         SessionModerator {
@@ -108,6 +112,7 @@ where
             conn_id: None,
             renewal,
             last_rejoin: HashMap::new(),
+            deadlines,
             inner,
         }
     }
@@ -126,6 +131,7 @@ where
             state.common.identity_binding = settings.identity_binding;
         }
         let renewal = CredentialRenewal::new(settings.tx_session.clone());
+        let deadlines = RenewalDeadlines::new(settings.tx_session.clone());
         let common = SessionControllerCommon::new(settings);
 
         SessionModerator {
@@ -139,6 +145,7 @@ where
             conn_id: None,
             renewal,
             last_rejoin: HashMap::new(),
+            deadlines,
             inner,
         }
     }
@@ -327,10 +334,14 @@ where
             SessionMessage::RenewCredential => {
                 output.extend(self.renew_credential().await);
             }
+            SessionMessage::RemoveUnrenewed => {
+                output.extend(self.remove_unrenewed().await);
+            }
             SessionMessage::StartDrain { grace_period: _ } => {
                 debug!("start draining by calling delete_all");
                 self.common.processing_state = ProcessingState::Draining;
                 self.renewal.cancel();
+                self.deadlines.clear();
                 let p = CommandPayload::builder().leave_request().as_content();
                 let destination = self.common.settings.control.clone();
                 let mut leave_msg = self.common.create_control_message(
@@ -682,6 +693,7 @@ where
         self.common.processing_state = ProcessingState::Draining;
         // remove mls state
         self.mls_state = None;
+        self.deadlines.clear();
         // clear all pending tasks
         self.tasks_todo.clear();
         // clear all pending timers
@@ -714,6 +726,7 @@ where
         participant_no_id.reset_id();
         let removed_entry = self.group_list.remove(&participant_no_id);
         let removed_participant = removed_entry.unwrap();
+        self.deadlines.forget(&participant_no_id);
 
         // Remove endpoint from local session
         self.remove_endpoint(participant);
@@ -1106,6 +1119,85 @@ where
         }
     }
 
+    /// The credential in the leaf of `member`, which came with `key_package`, has to be
+    /// replaced before it lapses: until then the member renews it by rejoining. Only
+    /// groups can remove a member, and only a verifier that knows when it lapses tells.
+    fn expect_renewal(&mut self, member: &ProtoName, key_package: &[u8]) {
+        if self.common.settings.config.session_type != ProtoSessionType::Multicast {
+            return;
+        }
+        let Some(mls_state) = self.mls_state.as_ref() else {
+            return;
+        };
+        let expiry = mls_state.credential_expires_at(key_package);
+        let mut member = member.clone();
+        member.reset_id();
+        self.deadlines.track(&member, expiry);
+    }
+
+    /// The members whose credential is not known to the moderator after a restart: take it
+    /// from the leaves of the group.
+    async fn expect_renewals_after_restore(&mut self) {
+        if self.common.settings.config.session_type != ProtoSessionType::Multicast {
+            return;
+        }
+        let Some(mls_state) = self.mls_state.as_ref() else {
+            return;
+        };
+        for (mut member, expiry) in maybe_await!(mls_state.member_credential_expiries()) {
+            member.reset_id();
+            self.deadlines.track(&member, Some(expiry));
+        }
+    }
+
+    /// Remove the member that has been due the longest from the group, with the leave the
+    /// application's own removal of a member goes through. A member that is still not renewed
+    /// shortly before its credential lapses would take the group with it, see
+    /// [`crate::credential_renewal`]. One at a time, and only when the moderator is idle.
+    async fn remove_unrenewed(&mut self) -> SessionOutput {
+        if self.mls_state.is_none() || self.common.processing_state != ProcessingState::Active {
+            return SessionOutput::new();
+        }
+        let Some(member) = self.deadlines.due().into_iter().next() else {
+            self.deadlines.rearm();
+            return SessionOutput::new();
+        };
+        if self.current_task.is_some() {
+            self.deadlines.retry();
+            return SessionOutput::new();
+        }
+
+        warn!(%member, "removing a member that did not renew its credential before it lapses");
+        let output = match self.leave_message_for(&member) {
+            Ok(leave) => self.on_leave_request(leave, None).await,
+            Err(e) => Err(e),
+        };
+        // Whatever happened, the member is not in the group list any more, or never was.
+        self.deadlines.forget(&member);
+        self.deadlines.rearm();
+        match output {
+            Ok(output) => output,
+            Err(e) => {
+                self.fail_task_and_continue(e).await;
+                SessionOutput::new()
+            }
+        }
+    }
+
+    /// The request the application sends to remove `member`.
+    fn leave_message_for(&self, member: &ProtoName) -> Result<Message, SessionError> {
+        Ok(Message::builder()
+            .source(self.common.settings.source.clone())
+            .destination(member.clone().with_id(NameId::NULL_COMPONENT))
+            .identity("")
+            .session_type(ProtoSessionType::Multicast)
+            .session_message_type(ProtoSessionMessageType::LeaveRequest)
+            .session_id(self.common.settings.id)
+            .message_id(rand::random::<u32>())
+            .payload(CommandPayload::builder().leave_request().as_content())
+            .build_publish()?)
+    }
+
     /// Commit a fresh credential in the moderator's own leaf, if the provider has a newer one,
     /// and tell the members. The commit changes nothing else, and goes out as the rejoin of the
     /// moderator, which every version of a member already takes. Failures only delay the next try.
@@ -1275,6 +1367,7 @@ where
         self.add_endpoint(&new_participant).await?;
 
         new_name.reset_id();
+        self.expect_renewal(&new_name, msg.extract_join_reply()?.key_package());
         self.group_list.insert(new_name, new_participant.clone());
 
         // Create participants list for the messages to send
@@ -1949,6 +2042,7 @@ where
 
                 let commit_id = self.mls_state.as_mut().unwrap().get_next_mls_mgs_id();
                 self.credential_installed();
+                self.expect_renewal(&name_no_id, key_package);
                 if participant_entry.status == ParticipantState::Online as i32 {
                     self.last_rejoin
                         .insert(name_no_id.clone(), web_time::Instant::now());
@@ -2205,6 +2299,7 @@ where
                 .identity_provider
                 .credential_expires_at();
             self.renewal.unknown(expiry);
+            self.expect_renewals_after_restore().await;
         }
 
         if self.common.settings.config.session_type == ProtoSessionType::Multicast {
@@ -2320,6 +2415,7 @@ mod tests {
     use slim_auth::shared_secret::SharedSecret;
     use slim_datapath::Status;
     use slim_datapath::api::{CommandPayload, ParticipantSettings, ProtoSessionType};
+    use std::sync::Arc;
     use tokio::sync::mpsc;
 
     // --- Test Helpers -----------------------------------------------------------------------
@@ -3288,6 +3384,313 @@ mod tests {
             web_time::Instant::now() - MIN_REJOIN_INTERVAL - Duration::from_secs(1),
         );
         assert!(moderator.on_rejoin_request(request).await.is_err());
+    }
+
+    type TestModerator = SessionModerator<DatedSecret, SharedSecret, MockInnerHandler>;
+
+    /// Run the moderator's removal deadlines on a clock that is `offset` seconds ahead of the
+    /// real one, and return the offset.
+    fn skewed_deadlines(moderator: &mut TestModerator) -> Arc<std::sync::atomic::AtomicU64> {
+        let offset = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let seen = offset.clone();
+        let clock: crate::credential_renewal::Clock = Arc::new(move || {
+            std::time::SystemTime::now()
+                + Duration::from_secs(seen.load(std::sync::atomic::Ordering::Relaxed))
+        });
+        moderator.deadlines =
+            RenewalDeadlines::new(moderator.common.settings.tx_session.clone()).with_clock(clock);
+        offset
+    }
+
+    fn set(offset: &Arc<std::sync::atomic::AtomicU64>, seconds: u64) {
+        offset.store(seconds, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A member with its own MLS client, and the key package it joins with.
+    async fn joining_member(
+        who: &str,
+    ) -> (
+        ProtoName,
+        slim_mls::mls::Mls<SharedSecret, SharedSecret>,
+        Vec<u8>,
+    ) {
+        let member = SharedSecret::new(who, SECRET).unwrap();
+        let mut mls = slim_mls::mls::Mls::new(member.clone(), member.clone());
+        mls.initialize().await.unwrap();
+        let key_package = mls.generate_key_package().unwrap();
+        let name =
+            make_name(&["member", who, "v1"]).with_id(name_id::app_id(&member.get_id().unwrap()));
+        (name, mls, key_package)
+    }
+
+    /// Take a member into the MLS group and the roster, as the end of an invite does. The
+    /// moderator does not expect it to renew unless `expect_renewal`.
+    async fn join(moderator: &mut TestModerator, who: &str, expect_renewal: bool) -> ProtoName {
+        let (name, _mls, key_package) = joining_member(who).await;
+        let reply = Message::builder()
+            .source(name.clone())
+            .destination(moderator.common.settings.source.clone())
+            .identity("")
+            .session_type(ProtoSessionType::Multicast)
+            .session_message_type(ProtoSessionMessageType::JoinReply)
+            .session_id(1)
+            .message_id(7)
+            .payload(
+                CommandPayload::builder()
+                    .join_reply(
+                        Some(key_package.clone()),
+                        Participant::new(name.clone(), ParticipantSettings::bidirectional()),
+                    )
+                    .as_content(),
+            )
+            .build_publish()
+            .unwrap();
+        let mls_state = moderator.mls_state.as_mut().unwrap();
+        maybe_await!(mls_state.add_participant(&reply)).unwrap();
+        add_online_member(moderator, &name);
+        if expect_renewal {
+            moderator.expect_renewal(&name, &key_package);
+        }
+        name
+    }
+
+    fn unnamed(name: &ProtoName) -> ProtoName {
+        let mut key = name.clone();
+        key.reset_id();
+        key
+    }
+
+    #[tokio::test]
+    async fn a_member_that_did_not_renew_is_removed_shortly_before_its_credential_lapses() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        let offset = skewed_deadlines(&mut moderator);
+        let a = join(&mut moderator, "a", true).await;
+        // Joined ten minutes later, with less of its hour left.
+        set(&offset, 600);
+        let b = join(&mut moderator, "b", true).await;
+        let before = epoch(&moderator);
+
+        // A quarter of the margin, 225 s, before the hour is over.
+        set(&offset, 3000);
+        assert!(moderator.remove_unrenewed().await.is_empty());
+        assert_eq!(epoch(&moderator), before);
+
+        set(&offset, 3380);
+        let output = moderator.remove_unrenewed().await;
+
+        assert!(!moderator.group_list.contains_key(&unnamed(&a)));
+        assert!(moderator.group_list.contains_key(&unnamed(&b)));
+        assert!(
+            !moderator
+                .mls_state
+                .as_ref()
+                .unwrap()
+                .participants
+                .contains_key(&a)
+        );
+        assert_eq!(epoch(&moderator), before + 1);
+        assert!(matches!(
+            moderator.current_task,
+            Some(ModeratorTask::Remove(_))
+        ));
+        let updates: Vec<_> = output
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                OutboundMessage::ToSlim(msg)
+                    if msg.get_session_message_type() == ProtoSessionMessageType::GroupUpdate =>
+                {
+                    Some(msg.extract_group_update().unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].op, GroupUpdateOp::Remove as i32);
+        // The member is told to leave once the others have the commit.
+        let leave = moderator.postponed_message.as_ref().unwrap();
+        assert_eq!(
+            leave.get_session_message_type(),
+            ProtoSessionMessageType::LeaveRequest
+        );
+        assert_eq!(leave.get_dst(), a);
+        // The one that is not due yet stays.
+        assert!(moderator.deadlines.due().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_busy_moderator_removes_the_member_when_it_is_free() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        let offset = skewed_deadlines(&mut moderator);
+        let a = join(&mut moderator, "a", true).await;
+        set(&offset, 3400);
+        moderator.current_task = Some(ModeratorTask::UpdateLocalStatus());
+        let before = epoch(&moderator);
+
+        assert!(moderator.remove_unrenewed().await.is_empty());
+        assert_eq!(epoch(&moderator), before);
+        assert_eq!(moderator.deadlines.due(), vec![unnamed(&a)]);
+
+        moderator.current_task = None;
+        moderator.remove_unrenewed().await;
+        assert_eq!(epoch(&moderator), before + 1);
+        assert!(!moderator.group_list.contains_key(&unnamed(&a)));
+    }
+
+    #[tokio::test]
+    async fn a_rejoin_moves_the_removal_time_to_that_of_the_credential_it_brings() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        moderator.common.settings.identity_binding = IdentityBinding::Off;
+        let offset = skewed_deadlines(&mut moderator);
+        let a = join(&mut moderator, "a", true).await;
+        set(&offset, 3380);
+        assert_eq!(moderator.deadlines.due(), vec![unnamed(&a)]);
+        set(&offset, 3300);
+
+        // Seen 3300 s after it joined, a credential with the same expiry has 300 s left,
+        // so a margin of 75 s and a removal 18.75 s before it lapses.
+        let (_, _mls, rejoined) = joining_member("a").await;
+        let output = moderator
+            .on_rejoin_request(rejoin_from(&a, &a, rejoined))
+            .await
+            .unwrap();
+        assert!(!output.is_empty());
+
+        set(&offset, 3400);
+        assert!(moderator.deadlines.due().is_empty());
+        set(&offset, 3590);
+        assert_eq!(moderator.deadlines.due(), vec![unnamed(&a)]);
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_the_moderator_reads_the_credentials_from_the_group() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        let offset = skewed_deadlines(&mut moderator);
+        let a = join(&mut moderator, "a", false).await;
+        let b = join(&mut moderator, "b", false).await;
+        moderator.expect_renewals_after_restore().await;
+        assert!(moderator.deadlines.due().is_empty());
+        set(&offset, 3400);
+
+        let mut due = moderator.deadlines.due();
+        due.sort_by_key(|n| n.to_string());
+        assert_eq!(due, vec![unnamed(&a), unnamed(&b)]);
+    }
+
+    #[tokio::test]
+    async fn a_member_is_not_removed_from_a_session_that_is_not_a_group() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        let offset = skewed_deadlines(&mut moderator);
+        moderator.common.settings.config.session_type = ProtoSessionType::PointToPoint;
+        join(&mut moderator, "a", true).await;
+        moderator.expect_renewals_after_restore().await;
+
+        set(&offset, 4000);
+        assert!(moderator.deadlines.due().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_member_that_left_is_no_longer_expected_to_renew() {
+        let (mut moderator, _rx_slim) = mls_moderator(None).await;
+        let offset = skewed_deadlines(&mut moderator);
+        let a = join(&mut moderator, "a", true).await;
+        join(&mut moderator, "b", true).await;
+
+        let leave = moderator.leave_message_for(&unnamed(&a)).unwrap();
+        moderator.on_leave_request(leave, None).await.unwrap();
+
+        set(&offset, 3400);
+        assert_eq!(moderator.deadlines.due().len(), 1);
+        assert!(!moderator.deadlines.due().contains(&unnamed(&a)));
+    }
+
+    #[tokio::test]
+    async fn a_member_is_expected_to_renew_from_the_moment_it_joins() {
+        let (mut moderator, mut rx_slim) = mls_moderator(None).await;
+        moderator.common.settings.identity_binding = IdentityBinding::Off;
+        let offset = skewed_deadlines(&mut moderator);
+        let source = moderator.common.settings.source.clone();
+        let first = make_name(&["member", "first", "v1"]);
+
+        let invite = Message::builder()
+            .source(source.clone())
+            .destination(first.clone())
+            .identity("")
+            .forward_to(0)
+            .session_type(ProtoSessionType::Multicast)
+            .session_message_type(ProtoSessionMessageType::DiscoveryRequest)
+            .session_id(1)
+            .message_id(1)
+            .payload(CommandPayload::builder().discovery_request().as_content())
+            .build_publish()
+            .unwrap();
+        let output = moderator.on_discovery_request(invite, None).await.unwrap();
+        let sent_id = |output: &SessionOutput, kind: ProtoSessionMessageType| {
+            output
+                .messages
+                .iter()
+                .find_map(|m| match m {
+                    OutboundMessage::ToSlim(m) if m.get_session_message_type() == kind => {
+                        Some(m.get_id())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {kind:?} sent"))
+        };
+        let discovery_id = sent_id(&output, ProtoSessionMessageType::DiscoveryRequest);
+
+        let (name, _mls, key_package) = joining_member("first").await;
+        let discovery_reply = Message::builder()
+            .source(name.clone())
+            .destination(source.clone())
+            .identity("")
+            .forward_to(0)
+            .incoming_conn(1)
+            .session_type(ProtoSessionType::Multicast)
+            .session_message_type(ProtoSessionMessageType::DiscoveryReply)
+            .session_id(1)
+            .message_id(discovery_id)
+            .payload(CommandPayload::builder().discovery_reply().as_content())
+            .build_publish()
+            .unwrap();
+        let sub_mgr = moderator.common.settings.subscription_manager.clone();
+        let output = run_with_acks(
+            moderator.on_discovery_reply(discovery_reply),
+            &mut rx_slim,
+            &sub_mgr,
+        )
+        .await
+        .unwrap();
+        let join_id = sent_id(&output, ProtoSessionMessageType::JoinRequest);
+
+        let join_reply = Message::builder()
+            .source(name.clone())
+            .destination(source)
+            .identity("")
+            .forward_to(0)
+            .incoming_conn(1)
+            .session_type(ProtoSessionType::Multicast)
+            .session_message_type(ProtoSessionMessageType::JoinReply)
+            .session_id(1)
+            .message_id(join_id)
+            .payload(
+                CommandPayload::builder()
+                    .join_reply(
+                        Some(key_package),
+                        Participant::new(name.clone(), ParticipantSettings::bidirectional()),
+                    )
+                    .as_content(),
+            )
+            .build_publish()
+            .unwrap();
+        run_with_acks(moderator.on_join_reply(join_reply), &mut rx_slim, &sub_mgr)
+            .await
+            .unwrap();
+
+        assert!(moderator.group_list.contains_key(&unnamed(&name)));
+        assert!(moderator.deadlines.due().is_empty());
+        set(&offset, 3400);
+        assert_eq!(moderator.deadlines.due(), vec![unnamed(&name)]);
     }
 
     /// A rejoin request from `source` that names `named` and carries `key_package`.

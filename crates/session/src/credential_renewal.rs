@@ -12,10 +12,19 @@
 //!
 //! This module only decides when to try. A try is a [`SessionMessage::RenewCredential`] sent to
 //! the session itself, and the session decides whether there is something newer to install.
+//!
+//! A member that does not renew, because it is offline or its provider has nothing newer,
+//! has to be taken out of the group before its leaf lapses. Once it did, a verifier that
+//! does not accept lapsed credentials of members, as the built-in ones except the `did:key`
+//! one, can neither remove the leaf nor admit or rejoin anyone, and the members cannot
+//! process the removal. So the moderator keeps a [`RenewalDeadlines`] and removes a member
+//! shortly before its credential expires, with a [`SessionMessage::RemoveUnrenewed`] to itself.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use slim_datapath::api::ProtoName;
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
@@ -30,6 +39,9 @@ const MIN_RETRY: Duration = Duration::from_secs(1);
 
 /// The wait before trying again when the lifetime of the credential in the leaf is not known.
 const UNKNOWN_RETRY: Duration = Duration::from_secs(10);
+
+/// The least time before expiry at which the moderator removes a member that did not renew.
+const MIN_SLACK: Duration = Duration::from_secs(2);
 
 /// The least time between two rejoins the moderator accepts from one member.
 pub(crate) const MIN_REJOIN_INTERVAL: Duration = Duration::from_secs(5);
@@ -50,6 +62,14 @@ pub(crate) fn system_clock() -> Clock {
 /// [`MIN_MARGIN`] and at most half the lifetime.
 fn margin(lifetime: Duration) -> Duration {
     (lifetime / 4).max(MIN_MARGIN).min(lifetime / 2)
+}
+
+/// How long before expiry the moderator removes a member that did not renew: a quarter of the
+/// [`margin`], so that the member had its attempts and the retries, and at least [`MIN_SLACK`]
+/// for the removal to reach the members and for their clocks to differ, but never more than a
+/// quarter of the lifetime.
+fn slack(lifetime: Duration) -> Duration {
+    (margin(lifetime) / 4).max(MIN_SLACK).min(lifetime / 4)
 }
 
 /// The delay from installing a credential that lives for `lifetime` to the first attempt at
@@ -190,6 +210,122 @@ impl std::fmt::Debug for CredentialRenewal {
     }
 }
 
+/// When the moderator removes each member that has not renewed its credential.
+pub(crate) struct RenewalDeadlines {
+    tx: Sender<SessionMessage>,
+    clock: Clock,
+    /// By name without id: when the moderator removes the member, [`slack`] before the
+    /// credential in its leaf expires.
+    deadlines: HashMap<ProtoName, SystemTime>,
+    pending: Option<CancellationToken>,
+}
+
+impl RenewalDeadlines {
+    pub(crate) fn new(tx: Sender<SessionMessage>) -> Self {
+        Self {
+            tx,
+            clock: system_clock(),
+            deadlines: HashMap::new(),
+            pending: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The credential in the leaf of `member` expires at `expiry`, as of now, which is when a
+    /// member joins or renews. `None` means it does not lapse or is not known, so the member
+    /// is not removed. An expiry that has passed is not tracked either: removing the member
+    /// would not help any more.
+    pub(crate) fn track(&mut self, member: &ProtoName, expiry: Option<SystemTime>) {
+        let now = (self.clock)();
+        let deadline = expiry.and_then(|expiry| {
+            let lifetime = expiry.duration_since(now).ok().filter(|l| !l.is_zero())?;
+            Some(expiry - slack(lifetime))
+        });
+        match deadline {
+            Some(deadline) => self.deadlines.insert(member.clone(), deadline),
+            None => self.deadlines.remove(member),
+        };
+        self.rearm();
+    }
+
+    pub(crate) fn forget(&mut self, member: &ProtoName) {
+        self.deadlines.remove(member);
+    }
+
+    /// The members whose time has come, earliest first.
+    pub(crate) fn due(&self) -> Vec<ProtoName> {
+        let now = (self.clock)();
+        let mut due: Vec<_> = self
+            .deadlines
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(member, at)| (*at, member.clone()))
+            .collect();
+        due.sort_by_key(|(at, _)| *at);
+        due.into_iter().map(|(_, member)| member).collect()
+    }
+
+    /// Wake the session at the earliest deadline, in place of the pending wake-up.
+    pub(crate) fn rearm(&mut self) {
+        self.cancel();
+        let now = (self.clock)();
+        if let Some(earliest) = self.deadlines.values().min() {
+            self.schedule(earliest.duration_since(now).unwrap_or_default());
+        }
+    }
+
+    /// Wake the session again soon: the members that are due could not be removed yet.
+    pub(crate) fn retry(&mut self) {
+        self.cancel();
+        self.schedule(MIN_RETRY);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.cancel();
+        self.deadlines.clear();
+    }
+
+    fn cancel(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.cancel();
+        }
+    }
+
+    fn schedule(&mut self, delay: Duration) {
+        let token = CancellationToken::new();
+        let cancelled = token.clone();
+        let tx = self.tx.clone();
+        self.pending = Some(token);
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {
+                    let _ = tx.send(SessionMessage::RemoveUnrenewed).await;
+                }
+                _ = cancelled.cancelled() => {}
+            }
+        });
+    }
+}
+
+impl Drop for RenewalDeadlines {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl std::fmt::Debug for RenewalDeadlines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenewalDeadlines")
+            .field("members", &self.deadlines.len())
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +362,119 @@ mod tests {
     fn retries_are_spaced_by_an_eighth_of_the_margin_at_least_a_second_apart() {
         assert_eq!(retry_after(secs(3600)), Duration::from_millis(112_500));
         assert_eq!(retry_after(secs(12)), MIN_RETRY);
+    }
+
+    #[test]
+    fn a_member_is_removed_a_quarter_of_the_margin_before_its_credential_expires() {
+        assert_eq!(slack(secs(3600)), secs(225));
+        assert_eq!(slack(secs(40)), Duration::from_millis(3750));
+        // Short lifetimes get the floor, but at most a quarter of the lifetime.
+        assert_eq!(slack(secs(12)), MIN_SLACK);
+        assert_eq!(slack(secs(4)), secs(1));
+        assert_eq!(slack(Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_removal_comes_after_the_attempts_of_the_member_to_renew() {
+        for lifetime in [12, 20, 40, 120, 3600] {
+            let lifetime = secs(lifetime);
+            // The last first attempt, and the retries that follow it before the removal.
+            let last_first_attempt = first_attempt(lifetime, 0.999);
+            let removal = lifetime - slack(lifetime);
+            assert!(
+                removal >= last_first_attempt + retry_after(lifetime),
+                "{lifetime:?}: removed at {removal:?}, first attempt as late as {last_first_attempt:?}"
+            );
+        }
+    }
+
+    fn name(id: u128) -> ProtoName {
+        ProtoName::from_strings(["org", "ns", "member"]).with_id(id)
+    }
+
+    fn deadlines_at(
+        now: Arc<Mutex<SystemTime>>,
+    ) -> (
+        RenewalDeadlines,
+        tokio::sync::mpsc::Receiver<SessionMessage>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let clock: Clock = Arc::new(move || *now.lock());
+        (RenewalDeadlines::new(tx).with_clock(clock), rx)
+    }
+
+    #[tokio::test]
+    async fn members_are_due_once_their_removal_time_has_come() {
+        let start = SystemTime::UNIX_EPOCH + secs(1_000);
+        let now = Arc::new(Mutex::new(start));
+        let (mut deadlines, _rx) = deadlines_at(now.clone());
+        let (early, late, never) = (name(1), name(2), name(3));
+        deadlines.track(&late, Some(start + secs(120)));
+        deadlines.track(&early, Some(start + secs(60)));
+        deadlines.track(&never, None);
+        assert!(deadlines.due().is_empty());
+
+        // A margin of 15 s, and a removal 3.75 s before the expiry.
+        *now.lock() = start + secs(60) - slack(secs(60));
+        assert_eq!(deadlines.due(), vec![early.clone()]);
+        *now.lock() = start + secs(200);
+        assert_eq!(deadlines.due(), vec![early.clone(), late.clone()]);
+
+        deadlines.forget(&early);
+        assert_eq!(deadlines.due(), vec![late]);
+    }
+
+    #[tokio::test]
+    async fn a_renewed_credential_moves_the_removal_time() {
+        let start = SystemTime::UNIX_EPOCH + secs(1_000);
+        let now = Arc::new(Mutex::new(start));
+        let (mut deadlines, _rx) = deadlines_at(now.clone());
+        let member = name(1);
+        deadlines.track(&member, Some(start + secs(60)));
+
+        *now.lock() = start + secs(57);
+        assert_eq!(deadlines.due(), vec![member.clone()]);
+        deadlines.track(&member, Some(start + secs(110)));
+        assert!(deadlines.due().is_empty());
+
+        // A credential that does not lapse, or one that already did, is not tracked.
+        deadlines.track(&member, None);
+        *now.lock() = start + secs(1_000);
+        assert!(deadlines.due().is_empty());
+        deadlines.track(&member, Some(start + secs(500)));
+        assert!(deadlines.due().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_session_is_woken_for_the_earliest_removal() {
+        let start = SystemTime::UNIX_EPOCH + secs(1_000);
+        let now = Arc::new(Mutex::new(start));
+        let (mut deadlines, mut rx) = deadlines_at(now);
+        deadlines.track(&name(1), Some(start + secs(120)));
+        deadlines.track(&name(2), Some(start + secs(60)));
+
+        tokio::time::sleep(secs(55)).await;
+        assert!(rx.try_recv().is_err(), "too early");
+        tokio::time::sleep(secs(2)).await;
+        assert!(matches!(rx.try_recv(), Ok(SessionMessage::RemoveUnrenewed)));
+        assert!(rx.try_recv().is_err());
+
+        deadlines.retry();
+        tokio::time::sleep(MIN_RETRY + secs(1)).await;
+        assert!(matches!(rx.try_recv(), Ok(SessionMessage::RemoveUnrenewed)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clearing_the_deadlines_stops_the_wake_up() {
+        let start = SystemTime::UNIX_EPOCH + secs(1_000);
+        let now = Arc::new(Mutex::new(start));
+        let (mut deadlines, mut rx) = deadlines_at(now);
+        deadlines.track(&name(1), Some(start + secs(60)));
+        deadlines.clear();
+
+        tokio::time::sleep(secs(100)).await;
+        assert!(rx.try_recv().is_err());
+        assert!(deadlines.due().is_empty());
     }
 
     fn renewal_at(
