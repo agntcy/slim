@@ -1000,7 +1000,11 @@ where
 
     /// The leaf of this member holds a credential minted now.
     fn credential_installed(&mut self) {
-        let expiry = self.common.settings.identity_provider.credential_expires_at();
+        let expiry = self
+            .common
+            .settings
+            .identity_provider
+            .credential_expires_at();
         self.renewal.installed(expiry);
     }
 
@@ -1011,7 +1015,11 @@ where
         if self.mls_state.is_none() || self.common.processing_state != ProcessingState::Active {
             return SessionOutput::new();
         }
-        let fresh = self.common.settings.identity_provider.credential_expires_at();
+        let fresh = self
+            .common
+            .settings
+            .identity_provider
+            .credential_expires_at();
         if fresh.is_none() {
             return SessionOutput::new();
         }
@@ -1493,7 +1501,11 @@ where
         self.conn_id = Some(conn);
 
         if self.mls_state.is_some() {
-            let expiry = self.common.settings.identity_provider.credential_expires_at();
+            let expiry = self
+                .common
+                .settings
+                .identity_provider
+                .credential_expires_at();
             self.renewal.unknown(expiry);
         }
 
@@ -1797,7 +1809,10 @@ mod tests {
             app_tx: tx_app,
             tx_session,
             tx_to_session_layer: tx_session_layer,
-            identity_provider: DatedSecret::new(SharedSecret::new("member", SECRET).unwrap(), expiry),
+            identity_provider: DatedSecret::new(
+                SharedSecret::new("member", SECRET).unwrap(),
+                expiry,
+            ),
             identity_verifier: SharedSecret::new("member", SECRET).unwrap(),
             graceful_shutdown_timeout: None,
             subscription_manager: crate::subscription_manager::SubscriptionManager::new(tx_slim),
@@ -1825,8 +1840,7 @@ mod tests {
             .iter()
             .filter_map(|m| match m {
                 OutboundMessage::ToSlim(msg)
-                    if msg.get_session_message_type()
-                        == ProtoSessionMessageType::RejoinRequest =>
+                    if msg.get_session_message_type() == ProtoSessionMessageType::RejoinRequest =>
                 {
                     Some(msg)
                 }
@@ -1895,12 +1909,8 @@ mod tests {
         assert!(participant.common.pending_status_update.is_none());
 
         // Once the provider mints a later token there is.
-        *participant
-            .common
-            .settings
-            .identity_provider
-            .expiry
-            .lock() = Some(expiry + Duration::from_secs(1800));
+        *participant.common.settings.identity_provider.expiry.lock() =
+            Some(expiry + Duration::from_secs(1800));
         let output = participant.renew_credential().await;
         assert_eq!(rejoin_requests(&output).len(), 1);
     }

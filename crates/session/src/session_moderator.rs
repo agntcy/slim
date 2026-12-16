@@ -1097,7 +1097,11 @@ where
     /// The moderator's leaf holds a credential minted now.
     fn credential_installed(&mut self) {
         if self.mls_state.is_some() {
-            let expiry = self.common.settings.identity_provider.credential_expires_at();
+            let expiry = self
+                .common
+                .settings
+                .identity_provider
+                .credential_expires_at();
             self.renewal.installed(expiry);
         }
     }
@@ -1109,7 +1113,11 @@ where
         if self.mls_state.is_none() || self.common.processing_state != ProcessingState::Active {
             return SessionOutput::new();
         }
-        let fresh = self.common.settings.identity_provider.credential_expires_at();
+        let fresh = self
+            .common
+            .settings
+            .identity_provider
+            .credential_expires_at();
         if fresh.is_none() {
             return SessionOutput::new();
         }
@@ -1148,9 +1156,10 @@ where
             .ok_or(SessionError::MalformedParticipant)?;
 
         // Nobody to tell: a member that comes back or joins later gets the group as it is.
-        let others_online = self.group_list.iter().any(|(name, p)| {
-            *name != local_name && p.status == ParticipantState::Online as i32
-        });
+        let others_online = self
+            .group_list
+            .iter()
+            .any(|(name, p)| *name != local_name && p.status == ParticipantState::Online as i32);
         if !others_online {
             return Ok(SessionOutput::new());
         }
@@ -2190,7 +2199,11 @@ where
         self.conn_id = Some(conn);
 
         if self.mls_state.is_some() {
-            let expiry = self.common.settings.identity_provider.credential_expires_at();
+            let expiry = self
+                .common
+                .settings
+                .identity_provider
+                .credential_expires_at();
             self.renewal.unknown(expiry);
         }
 
@@ -3122,7 +3135,10 @@ mod tests {
             app_tx: tx_app,
             tx_session,
             tx_to_session_layer: tx_session_layer,
-            identity_provider: DatedSecret::new(SharedSecret::new("moderator", SECRET).unwrap(), expiry),
+            identity_provider: DatedSecret::new(
+                SharedSecret::new("moderator", SECRET).unwrap(),
+                expiry,
+            ),
             identity_verifier: SharedSecret::new("moderator", SECRET).unwrap(),
             graceful_shutdown_timeout: None,
             subscription_manager: crate::subscription_manager::SubscriptionManager::new(tx_slim),
@@ -3198,8 +3214,7 @@ mod tests {
             .iter()
             .filter_map(|m| match m {
                 OutboundMessage::ToSlim(msg)
-                    if msg.get_session_message_type()
-                        == ProtoSessionMessageType::GroupUpdate =>
+                    if msg.get_session_message_type() == ProtoSessionMessageType::GroupUpdate =>
                 {
                     Some(msg.extract_group_update().unwrap())
                 }
