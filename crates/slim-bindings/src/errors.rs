@@ -14,10 +14,6 @@ pub enum SlimError {
     ServiceError { message: String },
     #[error("Session error: {message}")]
     SessionError { message: String },
-    /// A message could not be decrypted or authenticated and was dropped.
-    /// The session is still open: keep receiving.
-    #[error("Message dropped: {message}")]
-    DecryptionFailed { message: String },
     #[error("Receive error: {message}")]
     ReceiveError { message: String },
     #[error("Send error: {message}")]
@@ -34,6 +30,12 @@ pub enum SlimError {
     InvalidArgument { message: String },
     #[error("Internal error: {message}")]
     InternalError { message: String },
+    /// A message could not be decrypted or authenticated and was dropped.
+    /// The session is still open: keep receiving. Match on this variant, not on the
+    /// text, which differs between the bindings. Kept last so the indices of the
+    /// other variants do not move.
+    #[error("Message dropped: {message}")]
+    DecryptionFailed { message: String },
 }
 
 macro_rules! impl_from_error_for_slim {
