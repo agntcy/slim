@@ -14,6 +14,10 @@ pub enum SlimError {
     ServiceError { message: String },
     #[error("Session error: {message}")]
     SessionError { message: String },
+    /// A message could not be decrypted or authenticated and was dropped.
+    /// The session is still open: keep receiving.
+    #[error("Message dropped: {message}")]
+    DecryptionFailed { message: String },
     #[error("Receive error: {message}")]
     ReceiveError { message: String },
     #[error("Send error: {message}")]
@@ -45,7 +49,16 @@ macro_rules! impl_from_error_for_slim {
 }
 
 impl_from_error_for_slim!(ServiceError, ServiceError);
-impl_from_error_for_slim!(SessionError, SessionError);
+
+impl From<SessionError> for SlimError {
+    fn from(err: SessionError) -> Self {
+        let message = err.chain().to_string();
+        match err {
+            SessionError::DecryptionFailed { .. } => SlimError::DecryptionFailed { message },
+            _ => SlimError::SessionError { message },
+        }
+    }
+}
 impl_from_error_for_slim!(AuthError, AuthError);
 
 // ============================================================================
@@ -94,5 +107,29 @@ mod tests {
 
         // Specific checks
         assert!(format!("{}", SlimError::Timeout).contains("timed out"));
+    }
+
+    #[test]
+    fn a_dropped_message_is_told_apart_from_a_session_error() {
+        let dropped = SessionError::DecryptionFailed {
+            sender: Box::new(
+                slim_datapath::api::ProtoName::from_strings(["a", "b", "c"]).with_id(1),
+            ),
+            message_id: 7,
+            suppressed: 0,
+            cause: Box::new(SessionError::MissingPayload { context: "test" }),
+        };
+
+        match SlimError::from(dropped) {
+            SlimError::DecryptionFailed { message } => {
+                assert!(message.contains("message 7"), "{message}");
+                assert!(message.contains("missing payload"), "{message}");
+            }
+            other => panic!("expected DecryptionFailed, got {other:?}"),
+        }
+        assert!(matches!(
+            SlimError::from(SessionError::SessionClosed),
+            SlimError::SessionError { .. }
+        ));
     }
 }
