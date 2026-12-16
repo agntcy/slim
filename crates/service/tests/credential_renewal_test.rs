@@ -95,7 +95,7 @@ where
     let name = Name::from_strings(["org", "ns", name]);
     let service = build_client_service(port, &name);
     let (app, notifications) = service
-        .create_app(&name, provider, secret(&name.str_components().2))
+        .create_app(&name, provider, secret(name.str_components().2))
         .await
         .expect("failed to create app");
     service.run().await.expect("failed to run service");
