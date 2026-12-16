@@ -645,6 +645,16 @@ impl Verifier for SharedSecret {
         self.record_replay(nonce, ts, now)
     }
 
+    fn member_credential_expires_at(
+        &self,
+        token: impl AsRef<str>,
+    ) -> Option<std::time::SystemTime> {
+        let (_, issued, ..) = self.parse_token(token.as_ref()).ok()?;
+        Some(crate::traits::unix_time(
+            issued.saturating_add(self.inner.validity_window.as_secs()),
+        ))
+    }
+
     async fn get_public_key(&self, token: impl AsRef<str> + Send) -> Result<Vec<u8>, AuthError> {
         crate::traits::public_key_from_claims(self, token).await
     }
@@ -1002,6 +1012,23 @@ mod tests {
             .as_secs();
         let after = s.get_current_timestamp();
         assert!((before + 120..=after + 120).contains(&expires));
+    }
+
+    #[test]
+    fn a_members_credential_expires_one_validity_window_after_it_was_issued() {
+        let s = SharedSecret::builder("svc", &valid_secret())
+            .validity_window(Duration::from_secs(120))
+            .build()
+            .unwrap();
+        let token = s.get_token().unwrap();
+        let issued: u64 = token.split(':').nth(1).unwrap().parse().unwrap();
+
+        let expires = s.member_credential_expires_at(&token).unwrap();
+        assert_eq!(
+            expires,
+            std::time::UNIX_EPOCH + Duration::from_secs(issued + 120)
+        );
+        assert_eq!(s.member_credential_expires_at("not-a-token"), None);
     }
 
     #[test]
