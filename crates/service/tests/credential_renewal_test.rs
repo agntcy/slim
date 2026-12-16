@@ -6,7 +6,9 @@
 //! A shared-secret verifier accepts a token for `LIFETIME` after it was made, and the group
 //! tree holds the token each member joined with. Without renewal the group stops admitting
 //! members once the first leaf is older than that; with it every member replaces its
-//! credential before then, so the group lasts for several lifetimes.
+//! credential before then, so the group lasts for several lifetimes. A member that does not
+//! renew is removed by the moderator before its leaf lapses, which the group could not do
+//! afterwards.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,8 +30,12 @@ use slim_testing::utils::TEST_VALID_SECRET;
 const LIFETIME: Duration = Duration::from_secs(12);
 
 fn secret(id: &str) -> SharedSecret {
+    secret_for(id, LIFETIME)
+}
+
+fn secret_for(id: &str, lifetime: Duration) -> SharedSecret {
     SharedSecret::builder(id, TEST_VALID_SECRET)
-        .validity_window(LIFETIME)
+        .validity_window(lifetime)
         .build()
         .unwrap()
 }
@@ -92,10 +98,22 @@ async fn connect<P>(port: u16, name: &str, provider: P) -> Member<P>
 where
     P: TokenProvider + Send + Sync + Clone + 'static,
 {
+    connect_for(port, name, provider, LIFETIME).await
+}
+
+/// A member whose tokens, and those it accepts, are valid for `lifetime`.
+async fn connect_for<P>(port: u16, name: &str, provider: P, lifetime: Duration) -> Member<P>
+where
+    P: TokenProvider + Send + Sync + Clone + 'static,
+{
     let name = Name::from_strings(["org", "ns", name]);
     let service = build_client_service(port, &name);
     let (app, notifications) = service
-        .create_app(&name, provider, secret(name.str_components().2))
+        .create_app(
+            &name,
+            provider,
+            secret_for(name.str_components().2, lifetime),
+        )
         .await
         .expect("failed to create app");
     service.run().await.expect("failed to run service");
@@ -331,19 +349,100 @@ async fn without_renewal_a_group_cannot_admit_a_member_once_a_credential_lapsed(
     let port = start_node().await;
     let channel = Name::from_strings(["channel", "renewal", "control"]);
     let moderator = connect(port, "moderator", NeverRenews(secret("moderator"))).await;
-    let mut a = connect(port, "a", NeverRenews(secret("a"))).await;
-    let mut b = connect(port, "b", NeverRenews(secret("b"))).await;
+    let mut a = connect(port, "a", secret("a")).await;
+    let mut b = connect(port, "b", secret("b")).await;
     Inbox::default().listen(a.notifications.take().unwrap());
     Inbox::default().listen(b.notifications.take().unwrap());
 
+    // As in the test of the moderator on its own: nobody is left to be removed, so the
+    // moderator's own credential is the one that lapses.
     let session = moderate(&moderator, &channel).await;
     invite(&session, &moderator, &a.name)
         .await
         .expect("invite a");
+    let removed = session.remove_participant(&a.name).await.expect("remove a");
+    tokio::time::timeout(Duration::from_secs(20), removed)
+        .await
+        .expect("the removal did not complete")
+        .expect("the removal failed");
     tokio::time::sleep(LIFETIME + LIFETIME / 2).await;
 
     assert!(
         invite(&session, &moderator, &b.name).await.is_err(),
         "a lapsed credential was accepted, so this scenario does not show the failure"
+    );
+}
+
+/// Seconds until `name` is no longer a participant of `session`, if it is within `timeout`.
+async fn removed_after(
+    session: &SessionController,
+    name: &Name,
+    timeout: Duration,
+) -> Option<Duration> {
+    let start = tokio::time::Instant::now();
+    tokio::time::timeout(timeout, async {
+        loop {
+            let participants = session.participants_list().await.unwrap_or_default();
+            if participants.iter().all(|(n, _)| !n.match_prefix(name)) {
+                return start.elapsed();
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_does_not_renew_is_removed_before_its_credential_lapses() {
+    // Long enough that the renewals of the member that does renew are over before the
+    // other one is removed, which is a quarter of its margin before its credential lapses.
+    let lifetime = Duration::from_secs(30);
+    let port = start_node().await;
+    let channel = Name::from_strings(["channel", "renewal", "unrenewed"]);
+    let moderator = connect_for(
+        port,
+        "moderator",
+        secret_for("moderator", lifetime),
+        lifetime,
+    )
+    .await;
+    let mut a = connect_for(port, "a", NeverRenews(secret_for("a", lifetime)), lifetime).await;
+    let mut b = connect_for(port, "b", secret_for("b", lifetime), lifetime).await;
+    let mut c = connect_for(port, "c", secret_for("c", lifetime), lifetime).await;
+    let (inbox_a, inbox_b, inbox_c) = (Inbox::default(), Inbox::default(), Inbox::default());
+    inbox_a.listen(a.notifications.take().unwrap());
+    inbox_b.listen(b.notifications.take().unwrap());
+    inbox_c.listen(c.notifications.take().unwrap());
+
+    let session = moderate(&moderator, &channel).await;
+    invite(&session, &moderator, &a.name)
+        .await
+        .expect("invite a");
+    invite(&session, &moderator, &b.name)
+        .await
+        .expect("invite b");
+    let joined = tokio::time::Instant::now();
+
+    let removed = removed_after(&session, &a.name, lifetime * 2)
+        .await
+        .expect("the member that does not renew was never removed");
+    assert!(
+        joined.elapsed() < lifetime,
+        "removed after {removed:?}, when its credential had lapsed"
+    );
+
+    // The group still admits members and works, which it would not with a lapsed leaf in it.
+    invite(&session, &moderator, &c.name)
+        .await
+        .expect("a member can join once the one that did not renew is gone");
+    publish(&session, &channel, "after").await;
+    assert!(inbox_b.wait_for("after", Duration::from_secs(10)).await);
+    assert!(inbox_c.wait_for("after", Duration::from_secs(10)).await);
+    inbox_b.publish(&channel, "from-b").await;
+    assert!(inbox_c.wait_for("from-b", Duration::from_secs(10)).await);
+    assert!(
+        !inbox_a.has("after"),
+        "the member that was removed still receives the messages of the group"
     );
 }
