@@ -86,10 +86,15 @@ pub enum SessionError {
     /// A data message was dropped because it could not be decrypted or
     /// authenticated. The application gets this in place of the message; the
     /// session stays open.
-    #[error("message {message_id} from {sender} could not be decrypted")]
+    ///
+    /// Failures arriving without a decrypted message in between are reported on
+    /// a doubling schedule, and `suppressed` counts those left out since the
+    /// previous report.
+    #[error("message {message_id} from {sender} could not be decrypted or authenticated")]
     DecryptionFailed {
         sender: Box<ProtoName>,
         message_id: u32,
+        suppressed: u32,
         #[source]
         cause: Box<SessionError>,
     },
