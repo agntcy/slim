@@ -15,6 +15,7 @@ use futures::future::join_all;
 
 use futures::stream::Stream;
 
+use display_error_chain::ErrorChainExt;
 use futures::{FutureExt, StreamExt, stream};
 use parking_lot::RwLock;
 use tokio::sync::mpsc;
@@ -417,6 +418,32 @@ impl RunningCalls {
     }
 }
 
+/// What the session yielded to the demultiplexer.
+enum Incoming {
+    Message(ReceivedMessage),
+    /// A message was lost. The session is still open.
+    Dropped,
+    Closed,
+}
+
+async fn next_incoming(session_rx: &mut SessionRx) -> Incoming {
+    match session_rx.get_message(None).await {
+        Ok(m) => Incoming::Message(m),
+        Err(SessionError::ParticipantDisconnected(name)) => {
+            tracing::warn!(%name, "Participant disconnected, closing session");
+            Incoming::Closed
+        }
+        Err(e @ SessionError::DecryptionFailed { suppressed, .. }) => {
+            tracing::warn!(suppressed, error = %e.chain(), "Session demux: a message was dropped, the call it belonged to runs to its deadline");
+            Incoming::Dropped
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "Session closed by peer");
+            Incoming::Closed
+        }
+    }
+}
+
 /// Per-session demultiplexer: routes incoming messages by `rpc-id` and dispatches each new
 /// RPC call to a dedicated handler task.  Runs until the drain signal fires or the session
 /// closes, then aborts any still-running handler tasks and cleans up the session.
@@ -444,16 +471,10 @@ async fn run_session_demux(
                 tracing::info!("Session demux task: server shutdown");
                 break;
             }
-            result = session_rx.get_message(None) => match result {
-                Ok(m) => m,
-                Err(SessionError::ParticipantDisconnected(name)) => {
-                    tracing::warn!(%name, "Participant disconnected, closing session");
-                    break;
-                }
-                Err(e) => {
-                    tracing::debug!(error = %e, "Session closed by peer");
-                    break;
-                }
+            incoming = next_incoming(&mut session_rx) => match incoming {
+                Incoming::Message(m) => m,
+                Incoming::Dropped => continue,
+                Incoming::Closed => break,
             }
         };
 
@@ -1361,6 +1382,143 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn peer() -> Name {
+        Name::from_strings(["org", "ns", "client"]).with_id(1)
+    }
+
+    #[tokio::test]
+    async fn a_message_that_cannot_be_decrypted_does_not_end_the_session() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut session_rx = SessionRx::from_receiver(rx);
+        tx.send(Err(SessionError::DecryptionFailed {
+            sender: Box::new(peer()),
+            message_id: 1,
+            suppressed: 0,
+            cause: Box::new(SessionError::SessionClosed),
+        }))
+        .unwrap();
+        tx.send(Ok(slim_datapath::api::ProtoMessage::builder()
+            .source(peer())
+            .destination(Name::from_strings(["org", "ns", "server"]))
+            .application_payload("text", b"next".to_vec())
+            .build_publish()
+            .unwrap()))
+            .unwrap();
+
+        assert!(matches!(
+            next_incoming(&mut session_rx).await,
+            Incoming::Dropped
+        ));
+        assert!(matches!(
+            next_incoming(&mut session_rx).await,
+            Incoming::Message(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_session_demux_runs_on_after_a_dropped_message() {
+        use slim_auth::shared_secret::SharedSecret;
+        use slim_config::component::id::{ID, Kind};
+        use slim_datapath::api::ProtoSessionType;
+        use slim_service::service::Service;
+        use slim_session::context::SessionContext;
+        use slim_session::session_config::SessionConfig;
+
+        const SECRET: &str = "test-shared-secret-value-0123456789abcdef";
+        let id = ID::new_with_name(Kind::new("slim").unwrap(), "demux-dropped").unwrap();
+        let service = Service::new(id);
+        let mut apps = Vec::new();
+        for leaf in ["server", "client"] {
+            let secret = SharedSecret::new(leaf, SECRET).unwrap();
+            let (app, notifications) = service
+                .create_app(
+                    &Name::from_strings(["org", "ns", leaf]),
+                    AuthProvider::shared_secret(secret.clone()),
+                    AuthVerifier::shared_secret(secret),
+                )
+                .await
+                .unwrap();
+            apps.push((Arc::new(app), notifications));
+        }
+        let (client, _client_notifications) = apps.pop().unwrap();
+        let (server, mut notifications) = apps.pop().unwrap();
+        let server_name = server.app_name().clone();
+        server.subscribe(&server_name, None).await.unwrap();
+
+        let (_client_session, established) = client
+            .create_session(
+                SessionConfig {
+                    session_type: ProtoSessionType::PointToPoint,
+                    initiator: true,
+                    ..Default::default()
+                },
+                server_name,
+                None,
+            )
+            .await
+            .unwrap();
+        let (established, notification) = tokio::join!(established, notifications.recv());
+        established.unwrap();
+        let Some(Ok(Notification::NewSession(session))) = notification else {
+            panic!("expected the server to be offered the session");
+        };
+
+        let (session_weak, _session_rx) = session.into_parts();
+        let (inject, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (session_tx, session_rx) = new_session(SessionContext {
+            session: session_weak,
+            rx,
+        });
+        let (_signal, watch) = drain::channel();
+        let mut demux = tokio::spawn(run_session_demux(
+            session_tx,
+            session_rx,
+            ServiceRegistry::new(),
+            server.clone(),
+            watch,
+        ));
+
+        inject
+            .send(Err(SessionError::DecryptionFailed {
+                sender: Box::new(peer()),
+                message_id: 1,
+                suppressed: 0,
+                cause: Box::new(SessionError::SessionClosed),
+            }))
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), &mut demux)
+                .await
+                .is_err(),
+            "the session demux ended on a dropped message"
+        );
+
+        drop(inject);
+        tokio::time::timeout(Duration::from_secs(15), demux)
+            .await
+            .expect("the demux ends when the session channel closes")
+            .unwrap();
+        service.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn another_session_error_ends_the_session() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut session_rx = SessionRx::from_receiver(rx);
+        tx.send(Err(SessionError::ParticipantDisconnected(peer())))
+            .unwrap();
+
+        assert!(matches!(
+            next_incoming(&mut session_rx).await,
+            Incoming::Closed
+        ));
+        drop(tx);
+        assert!(matches!(
+            next_incoming(&mut session_rx).await,
+            Incoming::Closed
+        ));
+    }
 
     #[test]
     fn test_service_registry_new() {

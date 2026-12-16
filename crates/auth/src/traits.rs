@@ -3,6 +3,8 @@
 
 //! Common traits for authentication mechanisms.
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +174,57 @@ pub trait Verifier {
         public_key: &[u8],
     ) -> Result<(), AuthError>;
 
+    /// [`Verifier::get_subject`] for a credential a group admitted earlier and still holds
+    /// as a leaf of its tree.
+    ///
+    /// MLS asks for the identity of every leaf when a member is added, when a message
+    /// is decrypted and when a member joins, for as long as the group lives, and a group
+    /// outlives the token its members joined with. A verifier that rejects expired tokens
+    /// may accept an expired one here, as long as the token is otherwise valid (signature,
+    /// issuer). The credential was checked with [`Verifier::verify_key_binding`] when the
+    /// member was admitted.
+    ///
+    /// Only for an identity that outlives its tokens: a `did:key` is one, so the verifier
+    /// of its tokens ([`VerifierJwt::with_lapsed_members`](crate::jwt::VerifierJwt))
+    /// takes them. The JWT, OIDC, SPIRE and shared secret verifiers do not override this
+    /// method, so they keep rejecting expired tokens, as does any other verifier that does
+    /// not implement it.
+    ///
+    /// The members of one group have to agree on this. A member whose verifier refuses
+    /// an expired token drops the messages of a member whose credential expired, never
+    /// acknowledges the commits that follow, and so the moderator's removal of a member
+    /// fails.
+    ///
+    /// The default is [`Verifier::get_subject`], which keeps expiry enforced.
+    fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+        self.get_subject(token)
+    }
+
+    /// [`Verifier::verify_key_binding`] for a credential that is in the tree of a group
+    /// a member joins, which the joiner checks leaf by leaf, and for the member's own
+    /// credential when it creates a group or joins one. A verifier may accept an expired
+    /// token here, as it may in [`Verifier::get_member_subject`], and the members of a
+    /// group have to agree on this in the same way.
+    ///
+    /// The tree includes the leaf of the member that created the group or signed the
+    /// invitation, whom no other member admitted. For those leaves an expired token is
+    /// accepted as well, so the freshness of the inviter rests on the verification of
+    /// the control messages that carry the invitation.
+    ///
+    /// The credential that a member puts in a commit it makes is not covered: receivers
+    /// check it with [`Verifier::verify_key_binding`], against their own clocks, so
+    /// a verifier that rejects a token issued ahead of time (as the shared secret one
+    /// does, beyond five seconds) needs the members' clocks to agree.
+    ///
+    /// The default is [`Verifier::verify_key_binding`], which keeps expiry enforced.
+    fn verify_member_key_binding(
+        &self,
+        token: impl AsRef<str>,
+        public_key: &[u8],
+    ) -> Result<(), AuthError> {
+        self.verify_key_binding(token, public_key)
+    }
+
     /// Verifies the token and returns the public key its holder signs control messages
     /// with, as raw bytes in the encoding of the MLS signature keys. The session layer
     /// checks the signature of a control message with this key.
@@ -226,8 +279,16 @@ pub fn verify_pubkey_claim_binding<V: Verifier + ?Sized>(
     public_key: &[u8],
 ) -> Result<(), AuthError> {
     let claims: serde_json::Value = verifier.get_claims(token)?;
-    let subject = IdentityClaims::subject_from_json(&claims)?;
-    let found = IdentityClaims::public_key_from_json(&claims)?;
+    check_pubkey_claim(&claims, public_key)
+}
+
+/// [`verify_pubkey_claim_binding`] for claims that are verified already.
+pub(crate) fn check_pubkey_claim(
+    claims: &serde_json::Value,
+    public_key: &[u8],
+) -> Result<(), AuthError> {
+    let subject = IdentityClaims::subject_from_json(claims)?;
+    let found = IdentityClaims::public_key_from_json(claims)?;
     let expected = IdentityClaims::encode_public_key(public_key);
     if found != expected {
         return Err(AuthError::PublicKeyMismatch {
@@ -270,6 +331,11 @@ pub struct ExportedIdentity {
     pub signature_secret_key: Vec<u8>,
     /// MLS signature public key bytes.
     pub signature_public_key: Vec<u8>,
+}
+
+/// The instant `secs` seconds after the Unix epoch, which is how tokens state their expiry.
+pub(crate) fn unix_time(secs: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(secs)
 }
 
 /// Trait for providing JWT claims
@@ -360,6 +426,17 @@ pub trait TokenProvider {
     {
         let _ = identity;
         Ok(self)
+    }
+
+    /// When the token [`TokenProvider::get_token`] returns now stops being accepted, or `None`
+    /// if the provider does not know or its tokens do not lapse.
+    ///
+    /// A session asks this to renew the credential of a group member before the token it
+    /// carries lapses: a verifier that checks expiry rejects the member afterwards. The
+    /// default is `None`, which leaves the credential as it is, as for a long-lived
+    /// self-certifying identity such as a `did:key`.
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        None
     }
 }
 
@@ -579,6 +656,11 @@ mod tests {
         ) -> Result<(), AuthError> {
             Err(AuthError::MlsNotSupported)
         }
+    }
+
+    #[test]
+    fn a_provider_has_no_credential_expiry_by_default() {
+        assert_eq!(MinimalProvider.credential_expires_at(), None);
     }
 
     #[tokio::test]

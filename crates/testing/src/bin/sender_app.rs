@@ -49,7 +49,7 @@ use slim_config::component::ComponentBuilder;
 use slim_config::tls::client::TlsClientConfig;
 use slim_datapath::api::{ProtoName, ProtoPublishType, ProtoSessionType};
 use slim_service::ServiceBuilder;
-use slim_session::{Direction, SessionConfig, session_config::MlsSettings};
+use slim_session::{Direction, SessionConfig, SessionError, session_config::MlsSettings};
 use slim_tracing::TracingConfiguration;
 
 #[cfg(not(target_family = "windows"))]
@@ -358,6 +358,7 @@ async fn run_sender(args: Args) -> Result<()> {
                         break;
                     }
                 }
+                Ok(Some(Err(SessionError::DecryptionFailed { .. }))) => continue,
                 Ok(Some(Err(e))) => {
                     tprintln!("[{}] Error receiving reply: {}", full_name_clone, e);
                     break;

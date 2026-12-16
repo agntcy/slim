@@ -17,12 +17,13 @@ use parking_lot::RwLock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::did_key::is_did_key;
 use crate::errors::AuthError;
 use crate::file_watcher::FileWatcher;
 use crate::identity_binding::IdentityBinding;
 use crate::metadata::MetadataMap;
 use crate::resolver::{Candidate, KeyOwner, KeyResolver};
-use crate::traits::{ExportedIdentity, Signer, StandardClaims, TokenProvider, Verifier};
+use crate::traits::{ExportedIdentity, Signer, StandardClaims, TokenProvider, Verifier, unix_time};
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -180,6 +181,9 @@ pub struct Jwt<T> {
     /// How to hold a token's `sub` to the trust-list key that signed it, or
     /// `None` when the keys aren't peer keys (e.g. an identity provider's).
     subject_binding: Option<IdentityBinding>,
+    /// Whether a verifier takes an expired token as the credential of a member of a group;
+    /// see [`Jwt::with_lapsed_members`].
+    lapsed_members: bool,
     token_cache: std::sync::Arc<TokenCache>,
     watchers: Arc<Vec<FileWatcher>>,
 
@@ -226,6 +230,7 @@ impl<T> Jwt<T> {
             decoding_key: None,
             key_resolver: None,
             subject_binding: None,
+            lapsed_members: false,
             watchers: Arc::new(Vec::new()),
             static_token: None,
             token_cache: std::sync::Arc::new(TokenCache::new()),
@@ -243,6 +248,19 @@ impl<T> Jwt<T> {
     /// the key's `kid` or, for an Ed25519 key, its `did:key`.
     pub fn with_subject_binding(mut self, mode: IdentityBinding) -> Self {
         self.subject_binding = Some(mode);
+        self
+    }
+
+    /// Let the verifier take an expired token as the credential of a member that a group
+    /// admitted earlier ([`Verifier::get_member_subject`],
+    /// [`Verifier::verify_member_key_binding`]); the signature, issuer, audience and
+    /// subject binding are still checked.
+    ///
+    /// For an identity that outlives its tokens, such as a `did:key` whose tokens last an
+    /// hour: its key stays the same, the token is a proof that is reissued. Not for a
+    /// verifier of tokens that carry the authority themselves (OIDC, SPIRE).
+    pub fn with_lapsed_members(mut self) -> Self {
+        self.lapsed_members = true;
         self
     }
 
@@ -264,6 +282,7 @@ impl<T> Jwt<T> {
             decoding_key: None,
             key_resolver: None,
             subject_binding: self.subject_binding,
+            lapsed_members: self.lapsed_members,
             watchers: Arc::new(Vec::new()),
             static_token: None,
             token_cache: self.token_cache,
@@ -281,6 +300,7 @@ impl<T> Jwt<T> {
             decoding_key: Some(decoding_key),
             key_resolver: None,
             subject_binding: self.subject_binding,
+            lapsed_members: self.lapsed_members,
             watchers: Arc::new(Vec::new()),
             static_token: None,
             token_cache: self.token_cache,
@@ -298,6 +318,7 @@ impl<T> Jwt<T> {
             decoding_key: None,
             key_resolver: Some(Arc::new(key_resolver)),
             subject_binding: self.subject_binding,
+            lapsed_members: self.lapsed_members,
             watchers: Arc::new(Vec::new()),
             static_token: None,
             token_cache: self.token_cache,
@@ -315,6 +336,7 @@ impl<T> Jwt<T> {
             decoding_key: None,
             key_resolver: None,
             subject_binding: self.subject_binding,
+            lapsed_members: self.lapsed_members,
             watchers: self.watchers,
             static_token: Some(token),
             token_cache: self.token_cache,
@@ -432,8 +454,25 @@ impl<V> Jwt<V> {
         &self,
         token: impl AsRef<str>,
     ) -> Result<Claims, AuthError> {
-        let token = token.as_ref();
+        self.verify_claims_with(token.as_ref(), &self.validation)
+    }
 
+    /// [`Self::verify_claims`] without checking `exp` and `nbf`.
+    fn verify_claims_ignoring_expiry<Claims: serde::de::DeserializeOwned>(
+        &self,
+        token: &str,
+    ) -> Result<Claims, AuthError> {
+        let mut validation = self.validation.clone();
+        validation.validate_exp = false;
+        validation.validate_nbf = false;
+        self.verify_claims_with(token, &validation)
+    }
+
+    fn verify_claims_with<Claims: serde::de::DeserializeOwned>(
+        &self,
+        token: &str,
+        validation: &Validation,
+    ) -> Result<Claims, AuthError> {
         // Check if the token is in the cache first for cacheable claim types
         if let Some(cached_claims) = self.get_cached_claims::<Claims>(token) {
             return Ok(cached_claims);
@@ -443,7 +482,7 @@ impl<V> Jwt<V> {
         // async, return WouldBlockOn. Try each until the signature verifies.
         let decoding_keys = self.decoding_keys(token)?;
 
-        self.verify_with_keys::<Claims>(token, decoding_keys)
+        self.verify_with_keys::<Claims>(token, decoding_keys, validation)
     }
 
     /// Verify `token` against each candidate key, returning the claims from the
@@ -459,6 +498,7 @@ impl<V> Jwt<V> {
         &self,
         token: &str,
         keys: Vec<Candidate>,
+        validation: &Validation,
     ) -> Result<Claims, AuthError> {
         let mut last_err = AuthError::JwksNoSuitableKey;
         for Candidate {
@@ -469,7 +509,7 @@ impl<V> Jwt<V> {
         {
             // Build a per-key validation so the algorithm family check in jsonwebtoken
             // sees only the single algorithm this key actually uses.
-            let mut validation = self.validation.clone();
+            let mut validation = validation.clone();
             validation.algorithms = vec![algorithm];
             match self.verify_internal::<Claims>(token, key, validation, owner.as_ref()) {
                 Ok(claims) => return Ok(claims),
@@ -718,6 +758,13 @@ impl TokenProvider for SignerJwt {
         self.signature_keys = (identity.signature_secret_key, identity.signature_public_key);
         Ok(self)
     }
+
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        if self.claims.sub.as_deref().is_some_and(is_did_key) {
+            return None;
+        }
+        Some(unix_time(self.create_claims().exp))
+    }
 }
 
 impl TokenProvider for StaticTokenProvider {
@@ -744,6 +791,14 @@ impl TokenProvider for StaticTokenProvider {
         _public_key: Vec<u8>,
     ) -> Result<(), AuthError> {
         Err(AuthError::MlsNotSupported)
+    }
+
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        let token = self.get_token().ok()?;
+        if extract_sub_claim_unsafe(&token).is_ok_and(|sub| is_did_key(&sub)) {
+            return None;
+        }
+        extract_exp_claim_unsafe(&token).ok().map(unix_time)
     }
 }
 
@@ -778,6 +833,26 @@ impl Verifier for VerifierJwt {
         public_key: &[u8],
     ) -> Result<(), AuthError> {
         crate::traits::verify_pubkey_claim_binding(self, token, public_key)
+    }
+
+    fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+        if !self.lapsed_members {
+            return self.get_subject(token);
+        }
+        let claims: serde_json::Value = self.verify_claims_ignoring_expiry(token.as_ref())?;
+        crate::identity_claims::IdentityClaims::subject_from_json(&claims)
+    }
+
+    fn verify_member_key_binding(
+        &self,
+        token: impl AsRef<str>,
+        public_key: &[u8],
+    ) -> Result<(), AuthError> {
+        if !self.lapsed_members {
+            return self.verify_key_binding(token, public_key);
+        }
+        let claims: serde_json::Value = self.verify_claims_ignoring_expiry(token.as_ref())?;
+        crate::traits::check_pubkey_claim(&claims, public_key)
     }
 
     fn get_claims<Claims>(&self, token: impl AsRef<str>) -> Result<Claims, AuthError>
@@ -1943,6 +2018,104 @@ mod tests {
         assert_eq!(id, "test-user-123");
     }
 
+    fn unix_now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn static_provider_with(claims: serde_json::Value) -> StaticTokenProvider {
+        let token = encode(
+            &JwtHeader::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(b"secret"),
+        )
+        .unwrap();
+        Jwt::<P>::new(
+            StandardClaims::new(unix_now() + 3600),
+            Duration::from_secs(3600),
+            Validation::default(),
+        )
+        .unwrap()
+        .with_static_token(Arc::new(RwLock::new(token)))
+    }
+
+    #[tokio::test]
+    async fn signer_credential_expires_at_follows_the_token_duration() {
+        let signer = JwtBuilder::new()
+            .issuer("test-issuer")
+            .audience(&["test-audience"])
+            .subject("test-user-123")
+            .private_key(&Key {
+                algorithm: Algorithm::HS256,
+                format: KeyFormat::Pem,
+                key: KeyData::Data("secret".to_string()),
+            })
+            .token_duration(Duration::from_secs(90))
+            .build()
+            .unwrap();
+
+        let before = unix_now();
+        let expires = signer
+            .credential_expires_at()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let after = unix_now();
+        assert!((before + 90..=after + 90).contains(&expires));
+
+        let token = TokenProvider::get_token(&signer).unwrap();
+        let minted = extract_exp_claim_unsafe(&token).unwrap();
+        assert!(minted.abs_diff(expires) <= 1);
+    }
+
+    #[test]
+    fn static_token_credential_expires_at_is_the_exp_claim() {
+        let exp = unix_now() + 1200;
+        let provider = static_provider_with(serde_json::json!({ "sub": "static", "exp": exp }));
+        assert_eq!(
+            provider.credential_expires_at(),
+            Some(UNIX_EPOCH + Duration::from_secs(exp))
+        );
+    }
+
+    #[test]
+    fn static_token_without_a_readable_exp_has_no_expiry() {
+        let provider = static_provider_with(serde_json::json!({ "sub": "static" }));
+        assert_eq!(provider.credential_expires_at(), None);
+
+        let unset: StaticTokenProvider = Jwt::<P>::new(
+            StandardClaims::new(unix_now() + 3600),
+            Duration::from_secs(3600),
+            Validation::default(),
+        )
+        .unwrap();
+        assert_eq!(unset.credential_expires_at(), None);
+    }
+
+    #[tokio::test]
+    async fn a_did_key_credential_has_no_expiry() {
+        let (pem, did_key, _) = ed25519_member(None);
+        let signer = JwtBuilder::new()
+            .issuer(&did_key)
+            .subject(&did_key)
+            .private_key(&Key {
+                algorithm: Algorithm::EdDSA,
+                format: KeyFormat::Pem,
+                key: KeyData::Data(pem),
+            })
+            .token_duration(Duration::from_secs(90))
+            .build()
+            .unwrap();
+        assert_eq!(signer.credential_expires_at(), None);
+
+        let exp = unix_now() + 1200;
+        let token = static_provider_with(serde_json::json!({ "sub": did_key, "exp": exp }));
+        assert_eq!(token.credential_expires_at(), None);
+    }
+
     #[tokio::test]
     async fn test_signer_jwt_get_id_missing_sub() {
         let signer = JwtBuilder::new()
@@ -2109,5 +2282,77 @@ mod tests {
 
         // Exercise Verifier::verify — the one patch line that was uncovered
         verifier.verify(token).unwrap();
+    }
+
+    /// A token signed with `pem` whose claims are `sub` and a `pubkey`, with `iss`, `aud`
+    /// and `exp` as given: `lapsed_by` seconds ago.
+    fn member_token(pem: &str, sub: &str, pubkey: &[u8], iss: &str, lapsed_by: u64) -> String {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let claims = serde_json::json!({
+            "iss": iss, "aud": ["test-audience"], "sub": sub, "exp": now - lapsed_by,
+            "pubkey": crate::identity_claims::IdentityClaims::encode_public_key(pubkey),
+        });
+        encode(
+            &JwtHeader::new(Algorithm::EdDSA),
+            &claims,
+            &EncodingKey::from_ed_pem(pem.as_bytes()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_lapsed_token_is_taken_as_a_members_credential_and_nothing_else() {
+        initialize_crypto_provider();
+        let (pem, did, jwk) = ed25519_member(None);
+        let (other_pem, other_did, _) = ed25519_member(None);
+        let lenient = trust_list_verifier(vec![jwk.clone()], Some(IdentityBinding::Enforce))
+            .with_lapsed_members();
+        let strict = trust_list_verifier(vec![jwk], Some(IdentityBinding::Enforce));
+
+        // An hour past `exp`, beyond any leeway.
+        let lapsed = member_token(&pem, &did, b"mls-key", "test-issuer", 3600);
+        for verifier in [&lenient, &strict] {
+            assert!(verifier.get_subject(&lapsed).is_err());
+            assert!(verifier.verify_key_binding(&lapsed, b"mls-key").is_err());
+        }
+        assert_eq!(lenient.get_member_subject(&lapsed).unwrap(), did);
+        lenient
+            .verify_member_key_binding(&lapsed, b"mls-key")
+            .unwrap();
+        // Still bound to the key it names.
+        assert!(matches!(
+            lenient.verify_member_key_binding(&lapsed, b"another-key"),
+            Err(AuthError::PublicKeyMismatch { .. })
+        ));
+        // Taking it as a member's credential did not make it a current token.
+        assert!(lenient.get_subject(&lapsed).is_err());
+        // Without the option the member methods are as strict as the others.
+        assert!(strict.get_member_subject(&lapsed).is_err());
+        assert!(
+            strict
+                .verify_member_key_binding(&lapsed, b"mls-key")
+                .is_err()
+        );
+
+        // Signature, issuer and subject binding are checked as for any token.
+        let forged = member_token(&other_pem, &did, b"mls-key", "test-issuer", 3600);
+        let wrong_issuer = member_token(&pem, &did, b"mls-key", "someone-else", 3600);
+        let wrong_subject = member_token(&pem, &other_did, b"mls-key", "test-issuer", 3600);
+        for token in [forged, wrong_issuer, wrong_subject] {
+            assert!(lenient.get_member_subject(&token).is_err(), "{token}");
+            assert!(
+                lenient
+                    .verify_member_key_binding(&token, b"mls-key")
+                    .is_err()
+            );
+        }
+
+        // A current token passes the same way.
+        let current = member_token(&pem, &did, b"mls-key", "test-issuer", 0);
+        assert_eq!(lenient.get_member_subject(&current).unwrap(), did);
+        assert_eq!(strict.get_member_subject(&current).unwrap(), did);
     }
 }
