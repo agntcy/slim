@@ -12,7 +12,7 @@ use mls_rs::{
     time::MlsTime,
 };
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tracing::debug;
 
 /// Clock skew tolerated between the member that makes a key package and the
@@ -335,6 +335,19 @@ where
 
         Ok(ret)
     }
+
+    /// When the credential in a key package stops being accepted, if the verifier knows.
+    /// The key package is read, not verified.
+    pub fn key_package_credential_expires_at(
+        &self,
+        key_package_bytes: &[u8],
+    ) -> Result<Option<SystemTime>, MlsError> {
+        let key_package = MlsMessage::from_bytes(key_package_bytes)?
+            .into_key_package()
+            .ok_or(MlsError::UnknownPayloadType)?;
+        Ok(SlimIdentityProvider::new(self.identity_verifier.clone())
+            .credential_expires_at(key_package.signing_identity()))
+    }
 }
 
 /// Async MLS operations (sync on native via `is_sync`, async on wasm32).
@@ -430,6 +443,29 @@ where
         identity_provider
             .identity(key_package.signing_identity(), &ExtensionList::default())
             .await
+    }
+
+    /// When the credential of each member stops being accepted, by identity, for the members
+    /// whose expiry the verifier knows. A member whose identity cannot be resolved, as one whose
+    /// credential a strict verifier refuses, is left out.
+    pub async fn member_credential_expiries(&self) -> Vec<(MlsIdentity, SystemTime)> {
+        let Some(group) = self.group.as_ref() else {
+            return vec![];
+        };
+        let identity_provider = SlimIdentityProvider::new(self.identity_verifier.clone());
+        let mut expiries = vec![];
+        for m in group.roster().members() {
+            let Some(expiry) = identity_provider.credential_expires_at(&m.signing_identity) else {
+                continue;
+            };
+            if let Ok(identity) = identity_provider
+                .identity(&m.signing_identity, &m.extensions)
+                .await
+            {
+                expiries.push((identity, expiry));
+            }
+        }
+        expiries
     }
 
     pub async fn add_member(

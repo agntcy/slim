@@ -12,6 +12,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -151,6 +152,10 @@ impl Verifier for Lapsing {
         } else {
             self.get_subject(token)
         }
+    }
+
+    fn member_credential_expires_at(&self, token: impl AsRef<str>) -> Option<SystemTime> {
+        self.inner.member_credential_expires_at(token)
     }
 
     fn verify_member_key_binding(
@@ -705,4 +710,58 @@ async fn a_strict_group_keeps_working_when_a_member_is_removed_before_its_leaf_l
     carol.mls.process_commit(&added.commit_message).unwrap();
     dave.mls.process_welcome(&added.welcome_message).unwrap();
     assert_same_epoch(&alice, &dave);
+}
+
+#[tokio::test]
+async fn a_key_package_reports_when_its_credential_expires() {
+    let clock = Clock::default();
+    let alice = member("alice", &clock, false).await;
+    let bob = member("bob", &clock, false).await;
+
+    let before = SystemTime::now();
+    let key_package = bob.mls.generate_key_package().unwrap();
+    let expiry = alice
+        .mls
+        .key_package_credential_expires_at(&key_package)
+        .unwrap()
+        .expect("the shared secret verifier knows");
+
+    // Tokens of a shared secret are valid for an hour, in whole seconds.
+    let window = Duration::from_secs(3600);
+    assert!(expiry >= before + window - Duration::from_secs(1));
+    assert!(expiry <= SystemTime::now() + window);
+    assert!(
+        alice
+            .mls
+            .key_package_credential_expires_at(b"junk")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn the_roster_reports_when_each_credential_expires() {
+    let (alice, bob, carol, clock) = trio(false, false).await;
+
+    let expiries = alice.mls.member_credential_expiries();
+    let mut ids: Vec<_> = expiries.iter().map(|(id, _)| id.clone()).collect();
+    ids.sort();
+    let mut all = vec![
+        alice.id.clone().into_bytes(),
+        bob.id.clone().into_bytes(),
+        carol.id.clone().into_bytes(),
+    ];
+    all.sort();
+    assert_eq!(ids, all);
+    assert!(expiries.iter().all(|(_, at)| *at > SystemTime::now()));
+
+    // A leaf a strict verifier refuses has no identity to report it under.
+    clock.lapse_member(&bob.id);
+    let ids: Vec<_> = alice
+        .mls
+        .member_credential_expiries()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(!ids.contains(&bob.id.clone().into_bytes()));
 }
