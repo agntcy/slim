@@ -191,6 +191,8 @@ fn handle_session_error(channel_name: &str, error: &SessionError) -> bool {
             // Timeout — continue listening
             true
         }
+        // A message was dropped; the session is still open
+        SessionError::DecryptionFailed { .. } => true,
         _ => {
             // Fatal session error — stop the monitor
             error!(
@@ -222,6 +224,21 @@ mod tests {
         assert!(handle_session_error(
             "test/channel/1",
             &SessionError::ReceiveTimeout
+        ));
+    }
+
+    #[test]
+    fn test_decryption_failed_continues_and_a_closed_session_stops() {
+        let err = SessionError::DecryptionFailed {
+            sender: Box::new(DatapathName::from_strings(["org", "ns", "participant"]).with_id(1)),
+            message_id: 1,
+            suppressed: 0,
+            cause: Box::new(SessionError::SessionClosed),
+        };
+        assert!(handle_session_error("test/channel/1", &err));
+        assert!(!handle_session_error(
+            "test/channel/1",
+            &SessionError::SessionClosed
         ));
     }
 

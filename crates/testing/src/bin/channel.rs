@@ -10,8 +10,8 @@ use tracing::{error, info};
 
 use slim_auth::shared_secret::SharedSecret;
 use slim_datapath::messages::utils::SlimHeaderFlags;
-use slim_session::Notification;
 use slim_session::session_config::{MlsSettings, SessionConfig};
+use slim_session::{Notification, SessionError};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -191,6 +191,7 @@ fn spawn_participant_receiver(
                         }
                     }
                 }
+                Some(Err(SessionError::DecryptionFailed { .. })) => continue,
                 Some(Err(e)) => {
                     println!("Session receiver: error {:?}", e);
                     break;

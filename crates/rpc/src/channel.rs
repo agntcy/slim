@@ -280,6 +280,9 @@ async fn response_dispatcher_task(mut session_rx: SessionRx, dispatcher: Arc<Res
             Err(SessionError::ParticipantDisconnected(name)) => {
                 tracing::debug!(%name, "Response dispatcher: group member disconnected, continuing");
             }
+            Err(e @ SessionError::DecryptionFailed { .. }) => {
+                tracing::warn!(error = %e, "Response dispatcher: a message was dropped, the call it answered runs to its deadline");
+            }
             Err(e) => {
                 tracing::debug!(error = %e, "Response dispatcher: session closed");
                 dispatcher.close_all();
@@ -1396,6 +1399,43 @@ mod tests {
     }
 
     // ── ResponseDispatcher ────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn a_message_that_cannot_be_decrypted_does_not_stop_the_dispatcher() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let dispatcher = Arc::new(ResponseDispatcher::new());
+        let mut call = dispatcher.register("rpc-a");
+        let peer = Name::from_strings(["org", "ns", "server"]).with_id(1);
+        tx.send(Err(SessionError::DecryptionFailed {
+            sender: Box::new(peer.clone()),
+            message_id: 1,
+            suppressed: 0,
+            cause: Box::new(SessionError::SessionClosed),
+        }))
+        .unwrap();
+        tx.send(Ok(slim_datapath::api::ProtoMessage::builder()
+            .source(peer)
+            .destination(Name::from_strings(["org", "ns", "client"]))
+            .metadata(RPC_ID_KEY, "rpc-a")
+            .application_payload("text", b"answer".to_vec())
+            .build_publish()
+            .unwrap()))
+            .unwrap();
+        let task = tokio::spawn(response_dispatcher_task(
+            SessionRx::from_receiver(rx),
+            dispatcher.clone(),
+        ));
+
+        let answer = tokio::time::timeout(Duration::from_secs(5), call.recv())
+            .await
+            .expect("the call was never answered")
+            .expect("the call queue closed");
+        assert_eq!(answer.payload, b"answer");
+
+        drop(tx);
+        task.await.unwrap();
+        assert!(call.recv().await.is_none());
+    }
 
     #[test]
     fn test_response_dispatcher_close_all() {

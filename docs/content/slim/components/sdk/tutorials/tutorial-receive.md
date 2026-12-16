@@ -125,6 +125,7 @@ Once the session is established, call `get_message_async` in a loop to receive m
                     }
                     // Reply here, using session and msg (see Reply to Messages below)
                 }
+                Some(Err(SessionError::DecryptionFailed { .. })) => continue,
                 Some(Err(e)) => {
                     eprintln!("Session error: {e}");
                     break;
@@ -247,6 +248,9 @@ Once the session is established, call `get_message_async` in a loop to receive m
         }
     }
     ```
+
+!!! note "Messages that cannot be decrypted"
+    On an encrypted (MLS) session, a message that cannot be decrypted or authenticated is dropped, and the receive call fails with a `DecryptionFailed` error (`SessionError::DecryptionFailed` in Rust, the `DecryptionFailed` variant of `SlimError` in the bindings, with a text starting `Message dropped:`). The session stays open, so keep receiving instead of treating it as the end of the session. A message is reported once however often it is retransmitted, and failures with no decrypted message in between are reported on a doubling schedule (the 1st, 2nd, 4th, 8th, ...). In Rust, the error also carries the sender, the message id and the number of failures left out since the previous report.
 
 ## Reply to Messages
 

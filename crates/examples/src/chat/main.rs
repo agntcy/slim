@@ -37,9 +37,9 @@ use slim_auth::shared_secret::SharedSecret;
 use slim_datapath::api::proto::dataplane::v1::content::ContentType;
 use slim_datapath::api::{MessageType, ProtoMessage, ProtoName, ProtoSessionType};
 use slim_datapath::messages::utils::SlimHeaderFlags;
-use slim_session::Notification;
 use slim_session::session_config::{MlsSettings, SessionConfig};
 use slim_session::session_controller::SessionController;
+use slim_session::{Notification, SessionError};
 
 /// Any fanout > 1 makes the data plane `match_all` (broadcast to every group
 /// member except the sender).
@@ -248,6 +248,7 @@ async fn main() -> Result<()> {
                             println!("[{}] {}", source_label(&msg), text);
                         }
                     }
+                    Err(e @ SessionError::DecryptionFailed { .. }) => eprintln!("recv error: {e}"),
                     Err(e) => {
                         eprintln!("recv error: {e}");
                         break;
@@ -294,6 +295,9 @@ async fn main() -> Result<()> {
                                     if let Some(text) = publish_text(&msg) {
                                         println!("[{}] {}", source_label(&msg), text);
                                     }
+                                }
+                                Err(e @ SessionError::DecryptionFailed { .. }) => {
+                                    eprintln!("recv error: {e}")
                                 }
                                 Err(e) => {
                                     eprintln!("recv error: {e}");

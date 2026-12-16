@@ -3,9 +3,11 @@
 
 // Standard library imports
 use std::collections::{BTreeMap, HashMap, btree_map::Entry};
+use std::num::NonZeroUsize;
 
 // Third-party crates
-use tracing::{debug, error, trace};
+use lru::LruCache;
+use tracing::{debug, error, trace, warn};
 
 use slim_auth::identity_binding::IdentityBinding;
 use slim_auth::traits::{TokenProvider, Verifier};
@@ -77,6 +79,9 @@ where
 
     /// how a data message's source is held to its MLS sender's identity
     pub(crate) identity_binding: IdentityBinding,
+
+    /// which undecryptable messages the application has been told about
+    pub(crate) decryption_reports: DecryptionReports,
 }
 
 impl<P, V> MlsState<P, V>
@@ -97,6 +102,7 @@ where
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent,
             identity_binding: IdentityBinding::from_env(),
+            decryption_reports: Default::default(),
         })
     }
 
@@ -118,6 +124,7 @@ where
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent,
             identity_binding: IdentityBinding::from_env(),
+            decryption_reports: Default::default(),
         })
     }
 }
@@ -348,6 +355,73 @@ pub(crate) fn build_aad(msg: &Message) -> Vec<u8> {
     aad.encode_to_vec()
 }
 
+/// How many (sender, message id) pairs stay remembered as already reported.
+const REPORTED_MESSAGES: NonZeroUsize = match NonZeroUsize::new(256) {
+    Some(n) => n,
+    None => unreachable!(),
+};
+
+/// Decides which undecryptable messages the application hears of.
+///
+/// A message is reported once, however often it arrives: a retransmission fails
+/// again. Failures with no decrypted message in between are reported on a doubling
+/// schedule (the 1st, 2nd, 4th, 8th, ...), so a peer sending garbage costs the
+/// application and the log a few events, not one per message. It keeps no clock,
+/// which the wasm build does not have.
+#[derive(Debug)]
+pub(crate) struct DecryptionReports {
+    reported: LruCache<(ProtoName, u32), ()>,
+    failures: u64,
+    suppressed: u32,
+}
+
+impl Default for DecryptionReports {
+    fn default() -> Self {
+        Self {
+            reported: LruCache::new(REPORTED_MESSAGES),
+            failures: 0,
+            suppressed: 0,
+        }
+    }
+}
+
+impl DecryptionReports {
+    /// `Some(n)` if this failure is to be reported, `n` being how many were left out
+    /// since the previous report.
+    fn admit(&mut self, sender: &ProtoName, message_id: u32) -> Option<u32> {
+        if self
+            .reported
+            .put((sender.clone(), message_id), ())
+            .is_some()
+        {
+            return None;
+        }
+        self.failures = self.failures.saturating_add(1);
+        if self.failures.is_power_of_two() {
+            Some(std::mem::take(&mut self.suppressed))
+        } else {
+            self.suppressed = self.suppressed.saturating_add(1);
+            None
+        }
+    }
+
+    fn decrypted(&mut self) {
+        self.failures = 0;
+        self.suppressed = 0;
+    }
+}
+
+fn error_chain(err: &SessionError) -> String {
+    let mut chain = err.to_string();
+    let mut cause = std::error::Error::source(err);
+    while let Some(c) = cause {
+        chain.push_str(": ");
+        chain.push_str(&c.to_string());
+        cause = c.source();
+    }
+    chain
+}
+
 /// Async MLS state operations (sync on native via `is_sync`, async on wasm32).
 #[maybe_async::maybe_async]
 impl<P, V> MlsState<P, V>
@@ -381,6 +455,25 @@ where
         }
     }
 
+    /// The output for a data message that could not be decrypted or authenticated.
+    /// The message is dropped, so the peer gets no ack. The application is told of it
+    /// unless [`DecryptionReports`] holds it back.
+    pub(crate) fn decryption_failure(&mut self, msg: &Message, err: SessionError) -> SessionOutput {
+        let sender = msg.get_source();
+        let message_id = msg.get_session_header().get_message_id();
+        let Some(suppressed) = self.decryption_reports.admit(&sender, message_id) else {
+            debug!(%sender, message_id, error = %error_chain(&err), "dropping a message that could not be decrypted");
+            return SessionOutput::new();
+        };
+        warn!(%sender, message_id, suppressed, error = %error_chain(&err), "dropping a message that could not be decrypted");
+        SessionOutput::to_app(Err(SessionError::DecryptionFailed {
+            sender: Box::new(sender),
+            message_id,
+            suppressed,
+            cause: Box::new(err),
+        }))
+    }
+
     /// Apply MLS encryption to all outbound ToSlim messages in the output.
     pub async fn encrypt_output(&mut self, output: &mut SessionOutput) -> Result<(), SessionError> {
         for msg in &mut output.messages {
@@ -404,7 +497,12 @@ where
             return Ok(());
         }
 
-        let payload = msg.get_payload().unwrap().as_application_payload()?;
+        let payload = msg
+            .get_payload()
+            .ok_or(SessionError::MissingPayload {
+                context: "encrypt_message",
+            })?
+            .as_application_payload()?;
 
         debug!("Encrypting message for group member");
         let aad = build_aad(msg);
@@ -430,7 +528,12 @@ where
             return Ok(());
         }
 
-        let payload = msg.get_payload().unwrap().as_application_payload()?;
+        let payload = msg
+            .get_payload()
+            .ok_or(SessionError::MissingPayload {
+                context: "decrypt_message",
+            })?
+            .as_application_payload()?;
 
         debug!("Decrypting message for group member");
         let (decrypted_payload, auth_data, sender) =
@@ -478,6 +581,7 @@ where
             ApplicationPayload::new(&payload.payload_type, decrypted_payload.to_vec()).as_content(),
         );
         msg.insert_metadata(PEER_SUBJECT_KEY.to_string(), sub);
+        self.decryption_reports.decrypted();
         Ok(())
     }
 }
@@ -658,6 +762,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 100,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let mut msg = Message::builder()
@@ -702,6 +807,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 0,
             identity_binding: IdentityBinding::Enforce,
+            decryption_reports: Default::default(),
         };
         let mut alice_state = state(alice_mls);
         let mut bob_state = state(bob_mls);
@@ -761,6 +867,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 100,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let mut bob_state = MlsState {
@@ -770,6 +877,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 100,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let original_payload = b"Hello from Alice!";
@@ -831,6 +939,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 100,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         // Create a message with a control message type (not Msg)
@@ -897,6 +1006,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 0,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let mut bob_state = MlsState {
@@ -906,6 +1016,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 0,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let original_payload = b"Hello from Alice!";
@@ -970,6 +1081,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 100,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let mut bob_state = MlsState {
@@ -979,6 +1091,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 100,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let original_payload = b"Hello from Alice!";
@@ -1034,6 +1147,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 50,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let mut bob_state = MlsState {
@@ -1043,6 +1157,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 50,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let original_payload = b"Hello from Alice!";
@@ -1113,6 +1228,7 @@ mod tests {
                 stored_commits_proposals: BTreeMap::new(),
                 header_integrity_validation_percent: percent,
                 identity_binding: IdentityBinding::Warn,
+                decryption_reports: Default::default(),
             };
 
             let mut bob_state = MlsState {
@@ -1122,6 +1238,7 @@ mod tests {
                 stored_commits_proposals: BTreeMap::new(),
                 header_integrity_validation_percent: percent,
                 identity_binding: IdentityBinding::Warn,
+                decryption_reports: Default::default(),
             };
 
             let original_payload = b"Valid Message";
@@ -1186,6 +1303,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 150, // above 100
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let mut bob_state = MlsState {
@@ -1195,6 +1313,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 150, // above 100
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         };
 
         let original_payload = b"Hello from Alice!";
@@ -1243,6 +1362,7 @@ mod tests {
             stored_commits_proposals: BTreeMap::new(),
             header_integrity_validation_percent: 100,
             identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         }
     }
 
@@ -1416,5 +1536,181 @@ mod tests {
         let aad = build_aad(&msg);
 
         assert!(!aad.is_empty());
+    }
+
+    fn data_msg(sender: &ProtoName, message_id: u32) -> Message {
+        Message::builder()
+            .source(sender.clone())
+            .destination(test_name("target"))
+            .session_id(1)
+            .message_id(message_id)
+            .session_type(slim_datapath::api::ProtoSessionType::PointToPoint)
+            .session_message_type(ProtoSessionMessageType::Msg)
+            .application_payload("text", b"x".to_vec())
+            .build_publish()
+            .unwrap()
+    }
+
+    fn undecryptable() -> SessionError {
+        SessionError::MissingPayload { context: "test" }
+    }
+
+    #[test]
+    fn a_failure_is_reported_once_however_often_it_arrives() {
+        let mut reports = DecryptionReports::default();
+        let alice = test_name("alice").with_id(1);
+
+        assert_eq!(reports.admit(&alice, 7), Some(0));
+        assert_eq!(reports.admit(&alice, 7), None);
+        assert_eq!(reports.admit(&alice, 7), None);
+        // the same id from another sender is another message
+        assert_eq!(reports.admit(&test_name("alice").with_id(2), 7), Some(0));
+    }
+
+    #[test]
+    fn failures_without_a_decrypted_message_are_reported_on_a_doubling_schedule() {
+        let mut reports = DecryptionReports::default();
+        let alice = test_name("alice").with_id(1);
+
+        let reported: Vec<(u32, u32)> = (1..=9)
+            .filter_map(|id| reports.admit(&alice, id).map(|suppressed| (id, suppressed)))
+            .collect();
+
+        assert_eq!(reported, vec![(1, 0), (2, 0), (4, 1), (8, 3)]);
+    }
+
+    #[test]
+    fn a_decrypted_message_starts_the_schedule_again() {
+        let mut reports = DecryptionReports::default();
+        let alice = test_name("alice").with_id(1);
+        for id in 1..=3 {
+            reports.admit(&alice, id);
+        }
+        assert_eq!(reports.admit(&alice, 4), Some(1));
+
+        reports.decrypted();
+
+        assert_eq!(reports.admit(&alice, 5), Some(0));
+    }
+
+    #[test]
+    fn the_messages_remembered_as_reported_are_bounded() {
+        let mut reports = DecryptionReports::default();
+        let alice = test_name("alice").with_id(1);
+
+        for id in 0..(REPORTED_MESSAGES.get() as u32 + 50) {
+            reports.admit(&alice, id);
+        }
+
+        assert_eq!(reports.reported.len(), REPORTED_MESSAGES.get());
+    }
+
+    #[tokio::test]
+    async fn a_failure_reaches_the_application_once_and_a_repeat_does_not() {
+        let mut state = new_test_mls_state().await;
+        let msg = data_msg(&test_name("alice").with_id(1), 42);
+
+        let first = state.decryption_failure(&msg, undecryptable());
+        let again = state.decryption_failure(&msg, undecryptable());
+
+        assert_eq!(first.messages.len(), 1);
+        assert!(matches!(
+            &first.messages[0],
+            OutboundMessage::ToApp(Err(SessionError::DecryptionFailed {
+                message_id: 42,
+                suppressed: 0,
+                ..
+            }))
+        ));
+        assert!(again.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_bad_messages_reaches_the_application_as_a_few_events() {
+        let mut state = new_test_mls_state().await;
+        let alice = test_name("alice").with_id(1);
+
+        let reported = (1..=1000)
+            .filter(|id| {
+                !state
+                    .decryption_failure(&data_msg(&alice, *id), undecryptable())
+                    .messages
+                    .is_empty()
+            })
+            .count();
+
+        assert_eq!(reported, 10);
+    }
+
+    #[tokio::test]
+    async fn a_data_message_without_a_payload_is_an_error_not_a_panic() {
+        let mut state = new_test_mls_state().await;
+        let mut msg = Message::builder()
+            .source(test_name("alice").with_id(1))
+            .destination(test_name("target"))
+            .session_id(1)
+            .message_id(1)
+            .session_type(slim_datapath::api::ProtoSessionType::PointToPoint)
+            .session_message_type(ProtoSessionMessageType::Msg)
+            .build_publish()
+            .unwrap();
+        assert!(msg.get_payload().is_none());
+
+        assert!(matches!(
+            state.decrypt_message(&mut msg),
+            Err(SessionError::MissingPayload { .. })
+        ));
+        assert!(matches!(
+            state.encrypt_message(&mut msg),
+            Err(SessionError::MissingPayload { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn decrypting_a_message_starts_the_failure_schedule_again() {
+        let mut alice_mls = Mls::new(
+            SharedSecret::new("alice", TEST_VALID_SECRET).unwrap(),
+            SharedSecret::new("alice", TEST_VALID_SECRET).unwrap(),
+        );
+        let mut bob_mls = Mls::new(
+            SharedSecret::new("bob", TEST_VALID_SECRET).unwrap(),
+            SharedSecret::new("bob", TEST_VALID_SECRET).unwrap(),
+        );
+        alice_mls.initialize().await.unwrap();
+        bob_mls.initialize().await.unwrap();
+        alice_mls.create_group().unwrap();
+        let added = alice_mls
+            .add_member(&bob_mls.generate_key_package().unwrap())
+            .unwrap();
+        bob_mls.process_welcome(&added.welcome_message).unwrap();
+        let state = |mls| MlsState {
+            mls,
+            group: vec![],
+            last_mls_msg_id: 0,
+            stored_commits_proposals: BTreeMap::new(),
+            header_integrity_validation_percent: 100,
+            identity_binding: IdentityBinding::Warn,
+            decryption_reports: Default::default(),
+        };
+        let (mut alice, mut bob) = (state(alice_mls), state(bob_mls));
+
+        let sender = test_name("alice").with_id(name_id::app_id(&alice_sub()));
+        for id in 1..=3 {
+            bob.decryption_reports.admit(&sender, id);
+        }
+        assert_eq!(bob.decryption_reports.failures, 3);
+
+        let mut msg = data_msg(&sender, 10);
+        alice.encrypt_message(&mut msg).unwrap();
+        bob.decrypt_message(&mut msg).unwrap();
+
+        assert_eq!(bob.decryption_reports.failures, 0);
+    }
+
+    fn alice_sub() -> String {
+        SharedSecret::new("alice", TEST_VALID_SECRET)
+            .unwrap()
+            .get_id()
+            .unwrap()
     }
 }
