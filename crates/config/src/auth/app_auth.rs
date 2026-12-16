@@ -186,10 +186,12 @@ impl AuthConfig {
                 signing_key,
             )),
             // A trust list: each key is one peer's, so a token's `sub`
-            // must be its signer's own `did:key`.
+            // must be its signer's own `did:key`. The identity is the key, so a
+            // group's member outlives the hour its token lasts.
             IdentityVerifierConfig::Jwt(
                 JwtConfig::new(Claims::default(), JWT_TOKEN_LIFETIME, verifying_keys)
-                    .with_subject_binding(IdentityBinding::from_env()),
+                    .with_subject_binding(IdentityBinding::from_env())
+                    .with_lapsed_members(),
             ),
         )
     }
@@ -435,6 +437,52 @@ mod tests {
         let claims: serde_json::Value = verifier.get_claims(token).unwrap();
         assert_eq!(claims["sub"], expected_did_key());
         assert_eq!(claims["iss"], expected_did_key());
+    }
+
+    /// A `did:key` is the same key for as long as the app runs, so its group members
+    /// outlive the hour their token lasts; a JWT verifier of another kind keeps expiry.
+    #[tokio::test]
+    async fn the_did_key_verifier_takes_a_lapsed_token_as_a_members_only() {
+        use slim_auth::traits::{Signer, Verifier};
+        crate::tls::provider::initialize_crypto_provider();
+        let (provider, verifier) = jwt_config().to_identity_configs("app").unwrap();
+        let IdentityProviderConfig::Jwt(provider) = provider else {
+            panic!("expected a JWT provider");
+        };
+        let IdentityVerifierConfig::Jwt(verifier_config) = verifier else {
+            panic!("expected a JWT verifier");
+        };
+        let did_key = expected_did_key();
+        let lapsed = provider
+            .get_provider()
+            .unwrap()
+            .sign(&serde_json::json!({
+                "iss": did_key, "sub": did_key, "iat": 1, "exp": 2, "pubkey": "a2V5",
+            }))
+            .unwrap();
+
+        let mut did_key_verifier = IdentityVerifierConfig::Jwt(verifier_config.clone())
+            .build_auth_verifier()
+            .unwrap();
+        did_key_verifier.initialize().await.unwrap();
+        assert!(did_key_verifier.get_subject(&lapsed).is_err());
+        assert_eq!(
+            did_key_verifier.get_member_subject(&lapsed).unwrap(),
+            did_key
+        );
+        did_key_verifier
+            .verify_member_key_binding(&lapsed, b"key")
+            .unwrap();
+
+        let mut other = IdentityVerifierConfig::Jwt(JwtConfig::new(
+            Claims::default(),
+            JWT_TOKEN_LIFETIME,
+            verifier_config.key().clone(),
+        ))
+        .build_auth_verifier()
+        .unwrap();
+        other.initialize().await.unwrap();
+        assert!(other.get_member_subject(&lapsed).is_err());
     }
 
     #[test]

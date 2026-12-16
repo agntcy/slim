@@ -288,14 +288,37 @@ where
             .build())
     }
 
-    /// The committer's identity for a commit's path leaf, with a token minted now.
-    /// The credential in the group's leaf may have expired, and receivers check the
-    /// path leaf of a commit as a fresh credential.
+    /// The signer and identity for the path leaf of a commit, with a token minted now:
+    /// the credential in the group's leaf may have lapsed, and receivers check a path
+    /// leaf as a fresh credential. The token is checked here, before the group is
+    /// touched, so a provider that hands out a stale one fails the call and nothing
+    /// else. Receivers verify it with their own clocks, which have to agree with the
+    /// provider's within what the verifier tolerates.
+    ///
+    /// Only for a commit that carries a path. One without ignores the identity but still
+    /// signs its Welcome with the new signer, which the joiner checks against the
+    /// committer's leaf, so a provider key that is not the leaf's breaks it.
     fn commit_identity(&mut self) -> Result<(SignatureSecretKey, SigningIdentity), MlsError> {
         if self.group.is_none() {
             return Err(MlsError::GroupNotExists);
         }
-        self.create_signing_identity(false)
+        let (signer, signing_identity) = self.create_signing_identity(false)?;
+        SlimIdentityProvider::new(self.identity_verifier.clone())
+            .verify_key_binding(&signing_identity)?;
+        Ok((signer, signing_identity))
+    }
+
+    /// Runs `serialize` on a commit just built. A pending commit that is left set
+    /// refuses every later commit, so it is dropped if serializing fails.
+    fn or_clear_pending<T>(
+        group: &mut Group<SlimClientConfig<V>>,
+        serialize: impl FnOnce() -> Result<T, MlsError>,
+    ) -> Result<T, MlsError> {
+        let serialized = serialize();
+        if serialized.is_err() {
+            group.clear_pending_commit();
+        }
+        serialized
     }
 
     pub fn get_group_id(&self) -> Option<Vec<u8>> {
@@ -414,7 +437,6 @@ where
         key_package_bytes: &[u8],
     ) -> Result<MlsAddMemberResult, MlsError> {
         debug!("Adding member to the MLS group");
-        let (signer, signing_identity) = self.commit_identity()?;
         let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
         let key_package = MlsMessage::from_bytes(key_package_bytes)?;
 
@@ -431,23 +453,25 @@ where
             ids.insert(identifier);
         }
 
+        // No path, so no new credential: see `commit_identity`.
         let commit = group
             .commit_builder()
-            .set_new_signing_identity(signer, signing_identity)
             .commit_time(add_commit_time())
             .add_member(key_package)
             .map_err(explain_key_package_error)?;
         let commit = commit.build().await.map_err(explain_key_package_error)?;
 
-        // create the commit message to broadcast in the group
-        let commit_msg = commit.commit_message.to_bytes()?;
-
-        // extract and serialize the first welcome message
-        let welcome = commit
-            .welcome_messages
-            .first()
-            .ok_or(MlsError::NoWelcomeMessage)
-            .map(|w| w.to_bytes().map_err(MlsError::from))??;
+        let (commit_msg, welcome) = Self::or_clear_pending(group, || {
+            // create the commit message to broadcast in the group
+            let commit_msg = commit.commit_message.to_bytes()?;
+            // extract and serialize the first welcome message
+            let welcome = commit
+                .welcome_messages
+                .first()
+                .ok_or(MlsError::NoWelcomeMessage)?
+                .to_bytes()?;
+            Ok((commit_msg, welcome))
+        })?;
 
         // apply the commit locally
         group.apply_pending_commit().await?;
@@ -488,7 +512,7 @@ where
             .remove_member(m.index)?;
         let commit = commit.build().await?;
 
-        let commit_msg = commit.commit_message.to_bytes()?;
+        let commit_msg = Self::or_clear_pending(group, || Ok(commit.commit_message.to_bytes()?))?;
 
         group.apply_pending_commit().await?;
 
@@ -527,15 +551,16 @@ where
             .await
             .map_err(explain_key_package_error)?;
 
-        // Serialize the commit message
-        let commit_msg = commit.commit_message.to_bytes()?;
-
-        // Extract the welcome message for the rejoining participant
-        let welcome = commit
-            .welcome_messages
-            .first()
-            .ok_or(MlsError::NoWelcomeMessage)
-            .map(|w| w.to_bytes().map_err(MlsError::from))??;
+        let (commit_msg, welcome) = Self::or_clear_pending(group, || {
+            let commit_msg = commit.commit_message.to_bytes()?;
+            // The Welcome is for the rejoining participant
+            let welcome = commit
+                .welcome_messages
+                .first()
+                .ok_or(MlsError::NoWelcomeMessage)?
+                .to_bytes()?;
+            Ok((commit_msg, welcome))
+        })?;
 
         // Apply the commit locally
         group.apply_pending_commit().await?;
@@ -546,6 +571,9 @@ where
             commit_message: commit_msg,
             member_identity: identity.to_vec(),
         };
+
+        self.persist_if_enabled().await?;
+
         Ok(ret)
     }
 
@@ -586,53 +614,60 @@ where
         proposal_message: &[u8],
         create_commit: bool,
     ) -> Result<CommitMsg, MlsError> {
-        let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
         let proposal = MlsMessage::from_bytes(proposal_message)?;
 
+        // Before the proposal is absorbed, so a failure leaves the group as it was.
+        let identity = if create_commit {
+            Some(self.commit_identity()?)
+        } else {
+            None
+        };
+
+        let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
         group.process_incoming_message(proposal).await?;
 
-        if !create_commit {
+        let Some(identity) = identity else {
             debug!("process proposal but do not create commit. return empty commit");
             return Ok(vec![]);
-        }
-
-        let (signer, signing_identity) = self.commit_identity()?;
-        let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
-
-        // create commit message from proposal
-        let commit = group
-            .commit_builder()
-            .set_new_signing_identity(signer, signing_identity)
-            .build()
-            .await?;
-
-        // apply the commit locally
-        group.apply_pending_commit().await?;
-
-        // return the commit message
-        let commit_msg = commit.commit_message.to_bytes()?;
-
-        self.persist_if_enabled().await?;
-
-        Ok(commit_msg)
+        };
+        self.commit_pending(identity).await
     }
 
     pub async fn process_local_pending_proposal(&mut self) -> Result<CommitMsg, MlsError> {
-        let (signer, signing_identity) = self.commit_identity()?;
+        let identity = self.commit_identity()?;
+        self.commit_pending(identity).await
+    }
+
+    /// Commit the proposals pending in the group. Whether the commit carries a path
+    /// depends on them, so `identity` is used only if it does.
+    async fn commit_pending(
+        &mut self,
+        (signer, signing_identity): (SignatureSecretKey, SigningIdentity),
+    ) -> Result<CommitMsg, MlsError> {
         let group = self.group.as_mut().ok_or(MlsError::GroupNotExists)?;
 
+        let adopts_a_new_key = signing_identity.signature_key.as_bytes()
+            != group
+                .current_member_signing_identity()?
+                .signature_key
+                .as_bytes();
+
         // create commit message from proposal
-        let commit = group
+        let mut commit = group
             .commit_builder()
             .set_new_signing_identity(signer, signing_identity)
             .build()
             .await?;
+        if adopts_a_new_key && !commit.contains_update_path {
+            // The new signer would sign a Welcome that does not match the leaf.
+            group.clear_pending_commit();
+            commit = group.commit_builder().build().await?;
+        }
+
+        let commit_msg = Self::or_clear_pending(group, || Ok(commit.commit_message.to_bytes()?))?;
 
         // apply the commit locally
         group.apply_pending_commit().await?;
-
-        // return the commit message
-        let commit_msg = commit.commit_message.to_bytes()?;
 
         self.persist_if_enabled().await?;
 
@@ -2018,6 +2053,107 @@ mod tests {
         assert_eq!(bob_msg, decrypted_alice.as_slice());
         assert_eq!(bob_msg, decrypted_charlie.as_slice());
 
+        Ok(())
+    }
+
+    /// A commit of pending proposals that carry no path (here an add) has to keep the
+    /// signer of the group even when the provider holds a key the group has not
+    /// adopted: the committer's later messages are checked against its leaf.
+    #[tokio::test]
+    async fn pending_proposals_without_a_path_keep_the_signer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut alice = init_identity("alice", "").await?;
+        let mut bob = init_identity("bob", "").await?;
+        let carol = init_identity("carol", "").await?;
+        alice.create_group()?;
+        let added = alice.add_member(&bob.generate_key_package()?)?;
+        bob.process_welcome(&added.welcome_message)?;
+
+        alice.rotate_identity_key().await?;
+
+        let proposal = bob.group.as_mut().unwrap().propose_add(
+            MlsMessage::from_bytes(&carol.generate_key_package()?)?,
+            vec![],
+        )?;
+        let commit = alice.process_proposal(&proposal.to_bytes()?, true)?;
+        bob.process_commit(&commit)?;
+
+        let sealed = alice.encrypt_message(b"after", vec![])?;
+        assert_eq!(bob.decrypt_message(&sealed)?.0, b"after");
+        Ok(())
+    }
+
+    /// A pending commit that is left set refuses every later commit.
+    #[tokio::test]
+    async fn a_commit_that_cannot_be_serialized_is_not_left_pending()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut alice = init_identity("alice", "").await?;
+        let mut bob = init_identity("bob", "").await?;
+        alice.create_group()?;
+        let added = alice.add_member(&bob.generate_key_package()?)?;
+        bob.process_welcome(&added.welcome_message)?;
+
+        let group = alice.group.as_mut().unwrap();
+        let removal = group.commit_builder().remove_member(1)?.build()?;
+        assert!(group.has_pending_commit());
+
+        // A removal has no Welcome to serialize.
+        let err = Mls::<SharedSecret, SharedSecret>::or_clear_pending(group, || {
+            removal
+                .welcome_messages
+                .first()
+                .ok_or(MlsError::NoWelcomeMessage)
+                .map(|_| ())
+        })
+        .unwrap_err();
+        assert!(matches!(err, MlsError::NoWelcomeMessage), "{err:?}");
+        assert!(!group.has_pending_commit());
+
+        alice.remove_member(&added.member_identity)?;
+        Ok(())
+    }
+
+    /// `rejoin_member` advances the epoch, so it has to be persisted like the other commits.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_rejoin_member_is_persisted() -> Result<(), Box<dyn std::error::Error>> {
+        use slim_persistence::SlimGroupStateStorage;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = SlimGroupStateStorage::open_sqlite(dir.path(), "alice", None)?;
+        let mut alice = Mls::new(
+            SharedSecret::new("alice", SHARED_SECRET).unwrap(),
+            SharedSecret::new("alice", SHARED_SECRET).unwrap(),
+        )
+        .with_group_state_storage(storage);
+        alice.initialize().await?;
+        let group_id = alice.create_group()?;
+
+        let mut bob = init_identity("bob", "").await?;
+        let added = alice.add_member(&bob.generate_key_package()?)?;
+        bob.process_welcome(&added.welcome_message)?;
+
+        let bob_again = init_identity("bob", "").await?;
+        alice.rejoin_member(&added.member_identity, &bob_again.generate_key_package()?)?;
+        let epoch = alice.get_epoch().unwrap();
+
+        let identity = alice
+            .identity_provider()
+            .export_identity()
+            .unwrap()
+            .unwrap();
+        drop(alice);
+        let reopened = SlimGroupStateStorage::open_sqlite(dir.path(), "alice", None)?;
+        let mut restored = Mls::new(
+            SharedSecret::new("alice", SHARED_SECRET)
+                .unwrap()
+                .with_restored_identity(identity)
+                .unwrap(),
+            SharedSecret::new("alice", SHARED_SECRET).unwrap(),
+        )
+        .with_group_state_storage(reopened);
+        restored.load(&group_id).await?;
+        assert_eq!(restored.get_epoch(), Some(epoch));
         Ok(())
     }
 }

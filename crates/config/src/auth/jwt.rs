@@ -143,6 +143,12 @@ pub struct Config {
     /// checked, as for an identity provider's keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subject_binding: Option<IdentityBinding>,
+
+    /// Not a setting of the file format: only the identities whose members outlive their
+    /// tokens set it. See [`Config::with_lapsed_members`].
+    #[serde(skip)]
+    #[schemars(skip)]
+    lapsed_members: bool,
 }
 
 fn default_duration() -> DurationString {
@@ -158,6 +164,7 @@ impl Config {
             key,
             policy: None,
             subject_binding: None,
+            lapsed_members: false,
             allow_any_issuer: false,
         }
     }
@@ -189,6 +196,14 @@ impl Config {
     /// Hold each token's `sub` to the peer key that signed it; see the field.
     pub fn with_subject_binding(mut self, mode: IdentityBinding) -> Self {
         self.subject_binding = Some(mode);
+        self
+    }
+
+    /// Have the verifier take an expired token as the credential of a member that a group
+    /// admitted earlier, for an identity that outlives its tokens (a `did:key`). Only
+    /// applies to a decoding key. See [`VerifierJwt::with_lapsed_members`].
+    pub fn with_lapsed_members(mut self) -> Self {
+        self.lapsed_members = true;
         self
     }
 
@@ -262,11 +277,14 @@ impl Config {
     pub fn get_verifier(&self) -> Result<VerifierJwt, AuthError> {
         match self.key() {
             JwtKey::Decoding(key) => {
-                let verifier = self.jwt_builder().public_key(key).build()?;
-                Ok(match self.subject_binding {
-                    Some(mode) => verifier.with_subject_binding(mode),
-                    None => verifier,
-                })
+                let mut verifier = self.jwt_builder().public_key(key).build()?;
+                if let Some(mode) = self.subject_binding {
+                    verifier = verifier.with_subject_binding(mode);
+                }
+                if self.lapsed_members {
+                    verifier = verifier.with_lapsed_members();
+                }
+                Ok(verifier)
             }
             JwtKey::Autoresolve => self.jwt_builder().auto_resolve_keys(true).build(),
             _ => Err(AuthError::JwtMissingDecodingKeyOrKeyResolver),
