@@ -195,6 +195,12 @@ pub trait Verifier {
     /// acknowledges the commits that follow, and so the moderator's removal of a member
     /// fails.
     ///
+    /// With the default, a leaf that lapsed stays in the group: it cannot be removed, nobody
+    /// can be added or rejoined while it is there (a joiner checks every leaf, and
+    /// [`Verifier::verify_member_key_binding`] is as strict), and the members cannot process
+    /// the removal. The moderator has to remove a member before its credential lapses, which it
+    /// does from [`Verifier::member_credential_expires_at`].
+    ///
     /// The default is [`Verifier::get_subject`], which keeps expiry enforced.
     fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
         self.get_subject(token)
@@ -223,6 +229,23 @@ pub trait Verifier {
         public_key: &[u8],
     ) -> Result<(), AuthError> {
         self.verify_key_binding(token, public_key)
+    }
+
+    /// When the token of a credential a group admitted earlier stops being accepted, or `None`
+    /// if the verifier does not know or the credential does not lapse.
+    ///
+    /// The moderator of a group asks this to remove a member that has not renewed its
+    /// credential, before the token lapses: a verifier that rejects expired tokens (see
+    /// [`Verifier::get_member_subject`]) can neither take the leaf of that member out of the
+    /// group afterwards nor admit anyone to it, and the members cannot process the removal.
+    ///
+    /// The token is read, not verified: the group verified it when it admitted it. Verifiers
+    /// of tokens with an `exp` claim return it, except a verifier that takes lapsed
+    /// credentials for members ([`VerifierJwt::with_lapsed_members`](crate::jwt::VerifierJwt)),
+    /// whose credentials do not lapse. The default is `None`, which leaves such a member in
+    /// the group.
+    fn member_credential_expires_at(&self, _token: impl AsRef<str>) -> Option<SystemTime> {
+        None
     }
 
     /// Verifies the token and returns the public key its holder signs control messages
@@ -656,6 +679,12 @@ mod tests {
         ) -> Result<(), AuthError> {
             Err(AuthError::MlsNotSupported)
         }
+    }
+
+    #[test]
+    fn a_verifier_does_not_know_when_a_members_credential_expires_by_default() {
+        let verifier = FixedClaims(json!({"sub": "alice"}));
+        assert_eq!(verifier.member_credential_expires_at("token"), None);
     }
 
     #[test]
