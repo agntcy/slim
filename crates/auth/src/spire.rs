@@ -835,6 +835,15 @@ impl Verifier for SpireIdentityManager {
         crate::traits::public_key_from_claims(self, token).await
     }
 
+    fn member_credential_expires_at(
+        &self,
+        token: impl AsRef<str>,
+    ) -> Option<std::time::SystemTime> {
+        decode_jwt_expiry_unverified(token.as_ref())
+            .ok()
+            .map(crate::traits::unix_time)
+    }
+
     fn get_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
         crate::traits::subject_from_claims(self, token)
     }

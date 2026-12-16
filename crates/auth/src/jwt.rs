@@ -795,10 +795,7 @@ impl TokenProvider for StaticTokenProvider {
 
     fn credential_expires_at(&self) -> Option<SystemTime> {
         let token = self.get_token().ok()?;
-        if extract_sub_claim_unsafe(&token).is_ok_and(|sub| is_did_key(&sub)) {
-            return None;
-        }
-        extract_exp_claim_unsafe(&token).ok().map(unix_time)
+        credential_expiry_unverified(&token)
     }
 }
 
@@ -855,12 +852,28 @@ impl Verifier for VerifierJwt {
         crate::traits::check_pubkey_claim(&claims, public_key)
     }
 
+    fn member_credential_expires_at(&self, token: impl AsRef<str>) -> Option<SystemTime> {
+        if self.lapsed_members {
+            return None;
+        }
+        credential_expiry_unverified(token.as_ref())
+    }
+
     fn get_claims<Claims>(&self, token: impl AsRef<str>) -> Result<Claims, AuthError>
     where
         Claims: serde::de::DeserializeOwned + Send,
     {
         self.verify_claims(token)
     }
+}
+
+/// When a JWT stops being valid, read without verifying it; `None` for the token of a
+/// `did:key`, which does not lapse, and for one without an `exp` claim.
+pub(crate) fn credential_expiry_unverified(token: &str) -> Option<SystemTime> {
+    if extract_sub_claim_unsafe(token).is_ok_and(|sub| is_did_key(&sub)) {
+        return None;
+    }
+    extract_exp_claim_unsafe(token).ok().map(unix_time)
 }
 
 /// Extract the `exp` claim from a JWT without signature verification.
@@ -2301,6 +2314,31 @@ mod tests {
             &EncodingKey::from_ed_pem(pem.as_bytes()).unwrap(),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_members_credential_expiry_is_the_exp_claim_unless_it_does_not_lapse() {
+        initialize_crypto_provider();
+        let (pem, did, jwk) = ed25519_member(None);
+        let strict = trust_list_verifier(vec![jwk.clone()], Some(IdentityBinding::Enforce));
+        let lenient =
+            trust_list_verifier(vec![jwk], Some(IdentityBinding::Enforce)).with_lapsed_members();
+
+        let token = member_token(&pem, "alice", b"mls-key", "test-issuer", 0);
+        let exp = extract_exp_claim_unsafe(&token).unwrap();
+        assert_eq!(
+            strict.member_credential_expires_at(&token),
+            Some(unix_time(exp))
+        );
+        // Read, not verified: the token of a member that is gone still has its expiry.
+        let lapsed = member_token(&pem, "alice", b"mls-key", "test-issuer", 3600);
+        assert!(strict.member_credential_expires_at(&lapsed).is_some());
+        assert_eq!(strict.member_credential_expires_at("not-a-jwt"), None);
+
+        // Credentials that a verifier takes lapsed, and those of a did:key, do not lapse.
+        assert_eq!(lenient.member_credential_expires_at(&token), None);
+        let did_token = member_token(&pem, &did, b"mls-key", "test-issuer", 0);
+        assert_eq!(strict.member_credential_expires_at(&did_token), None);
     }
 
     #[tokio::test]
