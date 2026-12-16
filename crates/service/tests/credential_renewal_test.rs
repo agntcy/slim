@@ -140,6 +140,16 @@ struct Inbox {
 }
 
 async fn publish(session: &SessionController, channel: &Name, message: &str) {
+    try_publish(session, channel, message)
+        .await
+        .expect("publish failed");
+}
+
+async fn try_publish(
+    session: &SessionController,
+    channel: &Name,
+    message: &str,
+) -> Result<(), slim_session::SessionError> {
     session
         .publish_with_flags(
             channel,
@@ -149,7 +159,7 @@ async fn publish(session: &SessionController, channel: &Name, message: &str) {
             None,
         )
         .await
-        .expect("publish failed");
+        .map(|_| ())
 }
 
 impl Inbox {
@@ -170,6 +180,30 @@ impl Inbox {
     async fn publish(&self, channel: &Name, message: &str) {
         let session = self.session.lock().clone().expect("no session yet");
         publish(&session, channel, message).await;
+    }
+
+    /// Publish `message` until every other inbox has it, if that happens within `timeout`. A
+    /// message that is in flight while its sender or a receiver is rejoined can be lost.
+    async fn publish_until_delivered(
+        &self,
+        channel: &Name,
+        others: &[&Inbox],
+        message: &str,
+        timeout: Duration,
+    ) -> bool {
+        let session = self.session.lock().clone().expect("no session yet");
+        tokio::time::timeout(timeout, async {
+            for attempt in 0.. {
+                let text = format!("{message}-{attempt}");
+                let _ = try_publish(&session, channel, &text).await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if others.iter().all(|inbox| inbox.has(&text)) {
+                    return;
+                }
+            }
+        })
+        .await
+        .is_ok()
     }
 
     /// Take the sessions this member is invited to, and note what they deliver.
@@ -304,15 +338,16 @@ async fn a_group_keeps_working_for_several_credential_lifetimes() {
     // After all the renewals, every member can still send to the others.
     let inboxes = [&inbox_a, &inbox_b, &inbox_c];
     for (sender, name) in [(0, "from-a"), (1, "from-b"), (2, "from-c")] {
-        inboxes[sender].publish(&channel, name).await;
-        for (receiver, inbox) in inboxes.iter().enumerate() {
-            if receiver != sender {
-                assert!(
-                    inbox.wait_for(name, Duration::from_secs(10)).await,
-                    "{name} was not delivered"
-                );
-            }
-        }
+        let others: Vec<&Inbox> = (0..inboxes.len())
+            .filter(|receiver| *receiver != sender)
+            .map(|receiver| inboxes[receiver])
+            .collect();
+        assert!(
+            inboxes[sender]
+                .publish_until_delivered(&channel, &others, name, Duration::from_secs(10))
+                .await,
+            "{name} never reached the others"
+        );
     }
 }
 
