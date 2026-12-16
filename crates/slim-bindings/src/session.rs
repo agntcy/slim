@@ -1482,6 +1482,34 @@ mod tests {
         assert!(result.is_err_and(|e| matches!(e, SlimError::SessionError { .. })));
     }
 
+    #[tokio::test]
+    async fn a_message_that_cannot_be_decrypted_does_not_end_the_receive_loop() {
+        let (ctx, tx) = make_context();
+        tx.send(Err(SessionError::DecryptionFailed {
+            sender: Box::new(make_slim_name(["org", "ns", "peer"])),
+            message_id: 7,
+            suppressed: 0,
+            cause: Box::new(SessionError::SessionClosed),
+        }))
+        .unwrap();
+        tx.send(Ok(create_test_proto_message(
+            make_slim_name(["org", "ns", "peer"]),
+            make_slim_name(["org", "ns", "me"]),
+            1,
+            b"after".to_vec(),
+            "text/plain",
+            HashMap::new(),
+        )))
+        .unwrap();
+        let wait = Some(std::time::Duration::from_millis(100));
+
+        let first = ctx.get_message_async(wait).await;
+        let second = ctx.get_message_async(wait).await;
+
+        assert!(matches!(first, Err(SlimError::DecryptionFailed { .. })));
+        assert_eq!(second.unwrap().payload, b"after");
+    }
+
     // ==================== Invite/Remove FFI Tests ====================
 
     #[tokio::test]

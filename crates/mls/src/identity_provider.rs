@@ -50,12 +50,20 @@ where
     }
 
     /// Verify the token and return its subject, without checking key binding.
-    fn resolve_subject(&self, signing_id: &SigningIdentity) -> Result<String, MlsError> {
+    /// `admitted` is for a credential the group already holds, which may have
+    /// expired since the member joined.
+    fn resolve_subject(
+        &self,
+        signing_id: &SigningIdentity,
+        admitted: bool,
+    ) -> Result<String, MlsError> {
         let token = Self::credential_token(signing_id)?;
-        let subject = self
-            .identity_verifier
-            .get_subject(token)
-            .map_err(|e| Self::auth_error(e, "could not get subject from token"))?;
+        let subject = if admitted {
+            self.identity_verifier.get_member_subject(token)
+        } else {
+            self.identity_verifier.get_subject(token)
+        }
+        .map_err(|e| Self::auth_error(e, "could not get subject from token"))?;
         debug!(sub = %subject, "Extracted subject from token");
         Ok(subject)
     }
@@ -66,22 +74,40 @@ where
     /// DPoP confirmation). Without this check a token stolen from another member
     /// would pass for any key.
     pub fn verify_key_binding(&self, signing_id: &SigningIdentity) -> Result<(), MlsError> {
+        self.check_key_binding(signing_id, false)
+    }
+
+    /// [`Self::verify_key_binding`], for a credential in the tree of a group the member
+    /// joins: the verifier may accept it expired.
+    fn verify_member_key_binding(&self, signing_id: &SigningIdentity) -> Result<(), MlsError> {
+        self.check_key_binding(signing_id, true)
+    }
+
+    fn check_key_binding(
+        &self,
+        signing_id: &SigningIdentity,
+        admitted: bool,
+    ) -> Result<(), MlsError> {
         let token = Self::credential_token(signing_id)?;
-        self.identity_verifier
-            .verify_key_binding(token, signing_id.signature_key.as_ref())
-            .map_err(|e| match e {
-                AuthError::PublicKeyMismatch {
-                    subject,
-                    expected,
-                    found,
-                } => {
-                    tracing::error!(
-                        %expected, %found, %subject, "public key mismatch",
-                    );
-                    MlsError::PublicKeyMismatch { expected, found }
-                }
-                e => Self::auth_error(e, "could not verify token"),
-            })
+        let key = signing_id.signature_key.as_ref();
+        if admitted {
+            self.identity_verifier.verify_member_key_binding(token, key)
+        } else {
+            self.identity_verifier.verify_key_binding(token, key)
+        }
+        .map_err(|e| match e {
+            AuthError::PublicKeyMismatch {
+                subject,
+                expected,
+                found,
+            } => {
+                tracing::error!(
+                    %expected, %found, %subject, "public key mismatch",
+                );
+                MlsError::PublicKeyMismatch { expected, found }
+            }
+            e => Self::auth_error(e, "could not verify token"),
+        })
     }
 }
 
@@ -99,12 +125,17 @@ where
         &self,
         signing_identity: &SigningIdentity,
         _timestamp: Option<MlsTime>,
-        _context: MemberValidationContext<'_>,
+        context: MemberValidationContext<'_>,
     ) -> Result<(), Self::Error> {
         debug!("Validating MLS group member identity");
-        self.verify_key_binding(signing_identity)?;
-
-        Ok(())
+        // A joiner checks every leaf of the tree it is given, and those members were
+        // admitted earlier, except the creator and the signer of the invitation. A key
+        // package, an update or the path leaf of a commit is checked as fresh.
+        if matches!(context, MemberValidationContext::ForNewGroup { .. }) {
+            self.verify_member_key_binding(signing_identity)
+        } else {
+            self.verify_key_binding(signing_identity)
+        }
     }
 
     async fn validate_external_sender(
@@ -122,7 +153,7 @@ where
         signing_identity: &SigningIdentity,
         _extensions: &ExtensionList,
     ) -> Result<Vec<u8>, Self::Error> {
-        Ok(self.resolve_subject(signing_identity)?.into_bytes())
+        Ok(self.resolve_subject(signing_identity, true)?.into_bytes())
     }
 
     async fn valid_successor(
@@ -132,8 +163,8 @@ where
         _extensions: &ExtensionList,
     ) -> Result<bool, Self::Error> {
         debug!("Validating identity succession");
-        let pred_subject = self.resolve_subject(predecessor)?;
-        let succ_subject = self.resolve_subject(successor)?;
+        let pred_subject = self.resolve_subject(predecessor, true)?;
+        let succ_subject = self.resolve_subject(successor, false)?;
 
         // Successor is valid if both identities have the same subject
         let is_valid = pred_subject == succ_subject;
@@ -198,6 +229,56 @@ mod tests {
         }
     }
 
+    /// Verifier for which the token `lapsed` is expired: `get_subject` refuses it, the
+    /// member variants take it. Every token has the subject `alice`.
+    #[derive(Clone)]
+    struct Expiring;
+
+    impl Verifier for Expiring {
+        async fn initialize(&mut self) -> Result<(), AuthError> {
+            Ok(())
+        }
+
+        fn verify(&self, _token: impl AsRef<str>) -> Result<(), AuthError> {
+            Ok(())
+        }
+
+        fn get_claims<Claims>(&self, _token: impl AsRef<str>) -> Result<Claims, AuthError>
+        where
+            Claims: DeserializeOwned + Send,
+        {
+            Ok(serde_json::from_value(
+                serde_json::json!({ "sub": "alice" }),
+            )?)
+        }
+
+        async fn get_public_key(
+            &self,
+            _token: impl AsRef<str> + Send,
+        ) -> Result<Vec<u8>, AuthError> {
+            Ok(b"key".to_vec())
+        }
+
+        fn get_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+            if token.as_ref() == "lapsed" {
+                return Err(AuthError::TokenInvalid);
+            }
+            Ok("alice".to_string())
+        }
+
+        fn verify_key_binding(
+            &self,
+            _token: impl AsRef<str>,
+            _public_key: &[u8],
+        ) -> Result<(), AuthError> {
+            Ok(())
+        }
+
+        fn get_member_subject(&self, _token: impl AsRef<str>) -> Result<String, AuthError> {
+            Ok("alice".to_string())
+        }
+    }
+
     fn identity(token: &str, key: &[u8]) -> SigningIdentity {
         SigningIdentity::new(
             BasicCredential::new(token.as_bytes().to_vec()).into_credential(),
@@ -220,6 +301,39 @@ mod tests {
                 .valid_successor(&old, &new, &ExtensionList::default())
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_lapsed_credential_still_has_an_identity() {
+        let provider = SlimIdentityProvider::new(Expiring);
+        let lapsed = identity("lapsed", b"key");
+
+        assert_eq!(
+            provider
+                .identity(&lapsed, &ExtensionList::default())
+                .unwrap(),
+            b"alice"
+        );
+    }
+
+    #[test]
+    fn a_lapsed_credential_can_be_succeeded_only_by_a_current_one() {
+        let provider = SlimIdentityProvider::new(Expiring);
+        let lapsed = identity("lapsed", b"key");
+        let current = identity("current", b"key");
+        let extensions = ExtensionList::default();
+
+        assert!(
+            provider
+                .valid_successor(&lapsed, &current, &extensions)
+                .unwrap()
+        );
+        for (predecessor, successor) in [(&lapsed, &lapsed), (&current, &lapsed)] {
+            let err = provider
+                .valid_successor(predecessor, successor, &extensions)
+                .unwrap_err();
+            assert!(err.to_string().contains("could not get subject"), "{err}");
+        }
     }
 
     #[test]

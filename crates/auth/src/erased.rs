@@ -24,6 +24,7 @@
 //! implementation and one set of keys, the way the clones of a `SharedSecret` do.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use std::future::Future;
 
@@ -67,6 +68,7 @@ pub trait ErasedProvider: Send + Sync {
     fn export(&self) -> Result<Option<ExportedIdentity>, AuthError>;
     fn long_term_key(&self) -> Result<bool, AuthError>;
     fn restore(&self, identity: ExportedIdentity) -> Result<(), AuthError>;
+    fn expires_at(&self) -> Option<SystemTime>;
 }
 
 /// Object-safe view of a [`Verifier`]. Arguments are `&str` and claims are JSON values, since
@@ -79,6 +81,16 @@ pub trait ErasedVerifier: Send + Sync {
     async fn public_key(&self, token: &str) -> Result<Vec<u8>, AuthError>;
     fn subject(&self, token: &str) -> Result<String, AuthError>;
     fn key_binding(&self, token: &str, public_key: &[u8]) -> Result<(), AuthError>;
+
+    /// [`Verifier::get_member_subject`]. Defaults to [`ErasedVerifier::subject`].
+    fn member_subject(&self, token: &str) -> Result<String, AuthError> {
+        self.subject(token)
+    }
+
+    /// [`Verifier::verify_member_key_binding`]. Defaults to [`ErasedVerifier::key_binding`].
+    fn member_key_binding(&self, token: &str, public_key: &[u8]) -> Result<(), AuthError> {
+        self.key_binding(token, public_key)
+    }
 }
 
 /// Owns a [`TokenProvider`]; see the module documentation.
@@ -152,6 +164,10 @@ where
         self.inner.store(Arc::new(restored));
         Ok(())
     }
+
+    fn expires_at(&self) -> Option<SystemTime> {
+        self.inner.load().credential_expires_at()
+    }
 }
 
 /// Owns a [`Verifier`]; see the module documentation.
@@ -202,6 +218,16 @@ where
     fn key_binding(&self, token: &str, public_key: &[u8]) -> Result<(), AuthError> {
         self.inner.load().verify_key_binding(token, public_key)
     }
+
+    fn member_subject(&self, token: &str) -> Result<String, AuthError> {
+        self.inner.load().get_member_subject(token)
+    }
+
+    fn member_key_binding(&self, token: &str, public_key: &[u8]) -> Result<(), AuthError> {
+        self.inner
+            .load()
+            .verify_member_key_binding(token, public_key)
+    }
 }
 
 /// Lets the shared `dispatch_verifier!` arms in `auth_provider.rs` treat the erased handle
@@ -239,6 +265,18 @@ impl Verifier for Arc<dyn ErasedVerifier> {
         public_key: &[u8],
     ) -> Result<(), AuthError> {
         self.key_binding(token.as_ref(), public_key)
+    }
+
+    fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+        self.member_subject(token.as_ref())
+    }
+
+    fn verify_member_key_binding(
+        &self,
+        token: impl AsRef<str>,
+        public_key: &[u8],
+    ) -> Result<(), AuthError> {
+        self.member_key_binding(token.as_ref(), public_key)
     }
 }
 
@@ -300,6 +338,45 @@ mod tests {
         }
     }
 
+    /// Reports a fixed credential expiry.
+    #[derive(Clone)]
+    struct Expiring(Option<SystemTime>);
+
+    impl TokenProvider for Expiring {
+        async fn initialize(&mut self) -> Result<(), AuthError> {
+            Ok(())
+        }
+        fn get_token(&self) -> Result<String, AuthError> {
+            Ok("tok".into())
+        }
+        fn get_id(&self) -> Result<String, AuthError> {
+            Ok("id".into())
+        }
+        async fn set_signature_keys(&mut self, _: Vec<u8>, _: Vec<u8>) -> Result<(), AuthError> {
+            Err(AuthError::MlsNotSupported)
+        }
+        fn credential_expires_at(&self) -> Option<SystemTime> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn credential_expiry_goes_through_a_custom_provider() {
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        assert_eq!(
+            AuthProvider::custom(Expiring(Some(at))).credential_expires_at(),
+            Some(at)
+        );
+        assert_eq!(
+            AuthProvider::custom(Expiring(None)).credential_expires_at(),
+            None
+        );
+        assert_eq!(
+            AuthProvider::custom(Provider::default()).credential_expires_at(),
+            None
+        );
+    }
+
     #[derive(Clone, Default)]
     struct Verif {
         initialized: Arc<RwLock<bool>>,
@@ -354,6 +431,21 @@ mod tests {
                     expected: String::new(),
                     found: String::new(),
                 })
+            }
+        }
+        /// Takes any token, which `verify` does not.
+        fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+            Ok(format!("member:{}", token.as_ref()))
+        }
+        fn verify_member_key_binding(
+            &self,
+            _token: impl AsRef<str>,
+            public_key: &[u8],
+        ) -> Result<(), AuthError> {
+            if public_key == b"key" {
+                Ok(())
+            } else {
+                Err(AuthError::TokenInvalid)
             }
         }
     }
@@ -594,5 +686,39 @@ mod tests {
             verifier.verify_key_binding("tok", b"x"),
             Err(AuthError::PublicKeyMismatch { .. })
         ));
+    }
+
+    /// Each layer around a verifier has to pass the member variants on: one that
+    /// falls back to `get_subject` or `verify_key_binding` takes away what the verifier
+    /// accepts for a member, and a token it lets through is refused.
+    #[tokio::test]
+    async fn member_methods_reach_the_verifier_through_every_layer() {
+        let handle = VerifierHandle::new(Verif::default());
+        let erased: Arc<dyn ErasedVerifier> = Arc::new(VerifierHandle::new(Verif::default()));
+        let custom = AuthVerifier::custom(Verif::default());
+
+        assert_eq!(handle.member_subject("lapsed").unwrap(), "member:lapsed");
+        handle.member_key_binding("lapsed", b"key").unwrap();
+        assert!(handle.member_key_binding("lapsed", b"x").is_err());
+
+        assert_eq!(
+            Verifier::get_member_subject(&erased, "lapsed").unwrap(),
+            "member:lapsed"
+        );
+        Verifier::verify_member_key_binding(&erased, "lapsed", b"key").unwrap();
+        assert!(Verifier::verify_member_key_binding(&erased, "lapsed", b"x").is_err());
+
+        assert_eq!(
+            custom.get_member_subject("lapsed").unwrap(),
+            "member:lapsed"
+        );
+        custom.verify_member_key_binding("lapsed", b"key").unwrap();
+        assert!(custom.verify_member_key_binding("lapsed", b"x").is_err());
+
+        // The strict methods still refuse that token.
+        assert!(handle.subject("lapsed").is_err());
+        assert!(Verifier::get_subject(&erased, "lapsed").is_err());
+        assert!(custom.get_subject("lapsed").is_err());
+        assert!(custom.verify_key_binding("lapsed", b"key").is_err());
     }
 }
