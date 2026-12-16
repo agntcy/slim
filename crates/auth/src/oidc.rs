@@ -698,6 +698,13 @@ impl Verifier for OidcVerifier {
         crate::traits::public_key_from_claims(self, token).await
     }
 
+    fn member_credential_expires_at(
+        &self,
+        token: impl AsRef<str>,
+    ) -> Option<std::time::SystemTime> {
+        crate::jwt::credential_expiry_unverified(token.as_ref())
+    }
+
     fn get_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
         crate::traits::subject_from_claims(self, token)
     }

@@ -5,6 +5,7 @@ mod common;
 pub mod completion_handle;
 pub mod context;
 pub mod controller_sender;
+mod credential_renewal;
 pub mod errors;
 pub(crate) mod identity_check;
 

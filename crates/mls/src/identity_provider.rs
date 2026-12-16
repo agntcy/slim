@@ -7,6 +7,7 @@ use mls_rs::{
     time::MlsTime,
 };
 use mls_rs_core::identity::MemberValidationContext;
+use std::time::SystemTime;
 use tracing::debug;
 
 use slim_auth::errors::AuthError;
@@ -36,6 +37,13 @@ where
             .as_basic()
             .ok_or(MlsError::NotBasicCredential)?;
         Ok(std::str::from_utf8(&basic_cred.identifier)?)
+    }
+
+    /// When the credential of `signing_id` stops being accepted, if the verifier knows. The
+    /// credential is read, not verified.
+    pub fn credential_expires_at(&self, signing_id: &SigningIdentity) -> Option<SystemTime> {
+        let token = Self::credential_token(signing_id).ok()?;
+        self.identity_verifier.member_credential_expires_at(token)
     }
 
     /// Map a verifier error to an `MlsError`. A missing claim stays a typed
