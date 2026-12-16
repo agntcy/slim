@@ -33,11 +33,13 @@ impl Clock {
     }
 }
 
-/// Mints like `SharedSecret` and records every token for the [`Clock`].
+/// Mints like `SharedSecret` and records every token for the [`Clock`]. While `stale`
+/// is set, it hands out that token instead of a new one.
 #[derive(Clone)]
 struct Minting {
     inner: SharedSecret,
     clock: Clock,
+    stale: Arc<Mutex<Option<String>>>,
 }
 
 impl TokenProvider for Minting {
@@ -46,6 +48,9 @@ impl TokenProvider for Minting {
     }
 
     fn get_token(&self) -> Result<String, AuthError> {
+        if let Some(token) = self.stale.lock().clone() {
+            return Ok(token);
+        }
         let token = self.inner.get_token()?;
         self.clock.minted.lock().push(token.clone());
         Ok(token)
@@ -158,6 +163,7 @@ async fn member(name: &str, clock: &Clock, lenient: bool) -> Member {
     let provider = Minting {
         inner: secret.clone(),
         clock: clock.clone(),
+        stale: Arc::default(),
     };
     let verifier = Lapsing {
         inner: SharedSecret::new(name, SECRET).unwrap(),
@@ -377,6 +383,144 @@ async fn a_group_is_created_with_a_credential_minted_when_it_is_created() {
     bob.mls.process_welcome(&added.welcome_message).unwrap();
 
     assert_same_epoch(&alice, &bob);
+}
+
+/// A moderator whose provider key was rotated, but not adopted by the group yet, as
+/// when one app key serves several groups and only some have taken the update.
+async fn unadopted_rotation(lapse: bool) -> (Member, Member, Member, Clock) {
+    let (mut alice, bob, carol, clock) = trio(true, lapse).await;
+    alice.mls.rotate_identity_key().await.unwrap();
+    (alice, bob, carol, clock)
+}
+
+fn assert_talk(a: &mut Member, b: &mut Member) {
+    let sealed = a.mls.encrypt_message(b"ping", vec![]).unwrap();
+    assert_eq!(b.mls.decrypt_message(&sealed).unwrap().0, b"ping");
+    let sealed = b.mls.encrypt_message(b"pong", vec![]).unwrap();
+    assert_eq!(a.mls.decrypt_message(&sealed).unwrap().0, b"pong");
+}
+
+#[tokio::test]
+async fn a_member_is_added_while_the_group_has_not_adopted_the_providers_key() {
+    for lapse in [false, true] {
+        let (mut alice, mut bob, mut carol, clock) = unadopted_rotation(lapse).await;
+        let mut dave = member("dave", &clock, true).await;
+
+        let added = alice
+            .mls
+            .add_member(&dave.mls.generate_key_package().unwrap())
+            .unwrap();
+        bob.mls.process_commit(&added.commit_message).unwrap();
+        carol.mls.process_commit(&added.commit_message).unwrap();
+        dave.mls.process_welcome(&added.welcome_message).unwrap();
+
+        assert_same_epoch(&alice, &dave);
+        assert_talk(&mut alice, &mut bob);
+        assert_talk(&mut alice, &mut dave);
+
+        // The committer keeps working, with the same signer, commit after commit.
+        let mut erin = member("erin", &clock, true).await;
+        let added = alice
+            .mls
+            .add_member(&erin.mls.generate_key_package().unwrap())
+            .unwrap();
+        bob.mls.process_commit(&added.commit_message).unwrap();
+        erin.mls.process_welcome(&added.welcome_message).unwrap();
+        assert_talk(&mut alice, &mut erin);
+    }
+}
+
+#[tokio::test]
+async fn a_member_is_removed_while_the_group_has_not_adopted_the_providers_key() {
+    let (mut alice, bob, mut carol, _clock) = unadopted_rotation(true).await;
+
+    let removed = alice.mls.remove_member(bob.id.as_bytes()).unwrap();
+    carol.mls.process_commit(&removed).unwrap();
+
+    assert_same_epoch(&alice, &carol);
+    assert_talk(&mut alice, &mut carol);
+}
+
+#[tokio::test]
+async fn a_committer_adopts_its_own_rotation_from_the_pending_proposal() {
+    let (mut alice, mut bob, mut carol, _clock) = unadopted_rotation(true).await;
+
+    let proposal = alice.mls.create_update_proposal().await.unwrap();
+    bob.mls.process_proposal(&proposal, false).unwrap();
+    carol.mls.process_proposal(&proposal, false).unwrap();
+    let commit = alice.mls.process_local_pending_proposal().unwrap();
+    bob.mls.process_commit(&commit).unwrap();
+    carol.mls.process_commit(&commit).unwrap();
+
+    assert_same_epoch(&alice, &bob);
+    assert_talk(&mut alice, &mut bob);
+    assert_talk(&mut alice, &mut carol);
+}
+
+#[tokio::test]
+async fn a_pending_update_is_committed_while_the_group_has_not_adopted_the_providers_key() {
+    let (mut alice, mut bob, mut carol, _clock) = unadopted_rotation(true).await;
+
+    bob.mls.rotate_identity_key().await.unwrap();
+    let proposal = bob.mls.create_update_proposal().await.unwrap();
+    carol.mls.process_proposal(&proposal, false).unwrap();
+    let commit = alice.mls.process_proposal(&proposal, true).unwrap();
+    bob.mls.process_commit(&commit).unwrap();
+    carol.mls.process_commit(&commit).unwrap();
+
+    assert_same_epoch(&alice, &bob);
+    assert_talk(&mut alice, &mut bob);
+    assert_talk(&mut carol, &mut bob);
+}
+
+#[tokio::test]
+async fn a_lapsed_committer_commits_a_pending_proposal_with_a_fresh_credential() {
+    let (mut alice, mut bob, mut carol, _clock) = trio(true, true).await;
+
+    bob.mls.rotate_identity_key().await.unwrap();
+    let proposal = bob.mls.create_update_proposal().await.unwrap();
+    carol.mls.process_proposal(&proposal, false).unwrap();
+    alice.mls.process_proposal(&proposal, false).unwrap();
+    let commit = alice.mls.process_local_pending_proposal().unwrap();
+    bob.mls.process_commit(&commit).unwrap();
+    carol.mls.process_commit(&commit).unwrap();
+
+    assert_same_epoch(&alice, &carol);
+    assert_talk(&mut alice, &mut bob);
+}
+
+#[tokio::test]
+async fn a_stale_credential_from_the_provider_fails_the_commit_and_leaves_the_group_alone() {
+    let (mut alice, bob, mut carol, clock) = trio(true, true).await;
+    let epoch = alice.mls.get_epoch();
+    let lapsed = clock.minted.lock()[0].clone();
+    *alice.mls.identity_provider().stale.lock() = Some(lapsed);
+    let bob_again = member("bob", &clock, true)
+        .await
+        .mls
+        .generate_key_package()
+        .unwrap();
+
+    for result in [
+        alice.mls.remove_member(bob.id.as_bytes()).map(|_| ()),
+        alice
+            .mls
+            .rejoin_member(bob.id.as_bytes(), &bob_again)
+            .map(|_| ()),
+    ] {
+        let err = result.expect_err("a stale credential should be refused");
+        assert!(
+            format!("{err:?}").contains("could not verify token"),
+            "{err:?}"
+        );
+        assert_eq!(alice.mls.get_epoch(), epoch);
+    }
+
+    // Nothing is pending, so the next commit goes through once the provider recovers.
+    *alice.mls.identity_provider().stale.lock() = None;
+    let removed = alice.mls.remove_member(bob.id.as_bytes()).unwrap();
+    carol.mls.process_commit(&removed).unwrap();
+    assert_same_epoch(&alice, &carol);
 }
 
 #[tokio::test]

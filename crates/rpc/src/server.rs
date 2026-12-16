@@ -15,6 +15,7 @@ use futures::future::join_all;
 
 use futures::stream::Stream;
 
+use display_error_chain::ErrorChainExt;
 use futures::{FutureExt, StreamExt, stream};
 use parking_lot::RwLock;
 use tokio::sync::mpsc;
@@ -432,8 +433,8 @@ async fn next_incoming(session_rx: &mut SessionRx) -> Incoming {
             tracing::warn!(%name, "Participant disconnected, closing session");
             Incoming::Closed
         }
-        Err(e @ SessionError::DecryptionFailed { .. }) => {
-            tracing::warn!(error = %e, "Session demux: a message was dropped, the call it belonged to runs to its deadline");
+        Err(e @ SessionError::DecryptionFailed { suppressed, .. }) => {
+            tracing::warn!(suppressed, error = %e.chain(), "Session demux: a message was dropped, the call it belonged to runs to its deadline");
             Incoming::Dropped
         }
         Err(e) => {
@@ -1413,6 +1414,92 @@ mod tests {
             next_incoming(&mut session_rx).await,
             Incoming::Message(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn the_session_demux_runs_on_after_a_dropped_message() {
+        use slim_auth::shared_secret::SharedSecret;
+        use slim_config::component::id::{ID, Kind};
+        use slim_datapath::api::ProtoSessionType;
+        use slim_service::service::Service;
+        use slim_session::context::SessionContext;
+        use slim_session::session_config::SessionConfig;
+
+        const SECRET: &str = "test-shared-secret-value-0123456789abcdef";
+        let id = ID::new_with_name(Kind::new("slim").unwrap(), "demux-dropped").unwrap();
+        let service = Service::new(id);
+        let mut apps = Vec::new();
+        for leaf in ["server", "client"] {
+            let secret = SharedSecret::new(leaf, SECRET).unwrap();
+            let (app, notifications) = service
+                .create_app(
+                    &Name::from_strings(["org", "ns", leaf]),
+                    AuthProvider::shared_secret(secret.clone()),
+                    AuthVerifier::shared_secret(secret),
+                )
+                .await
+                .unwrap();
+            apps.push((Arc::new(app), notifications));
+        }
+        let (client, _client_notifications) = apps.pop().unwrap();
+        let (server, mut notifications) = apps.pop().unwrap();
+        let server_name = server.app_name().clone();
+        server.subscribe(&server_name, None).await.unwrap();
+
+        let (_client_session, established) = client
+            .create_session(
+                SessionConfig {
+                    session_type: ProtoSessionType::PointToPoint,
+                    initiator: true,
+                    ..Default::default()
+                },
+                server_name,
+                None,
+            )
+            .await
+            .unwrap();
+        let (established, notification) = tokio::join!(established, notifications.recv());
+        established.unwrap();
+        let Some(Ok(Notification::NewSession(session))) = notification else {
+            panic!("expected the server to be offered the session");
+        };
+
+        let (session_weak, _session_rx) = session.into_parts();
+        let (inject, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (session_tx, session_rx) = new_session(SessionContext {
+            session: session_weak,
+            rx,
+        });
+        let (_signal, watch) = drain::channel();
+        let mut demux = tokio::spawn(run_session_demux(
+            session_tx,
+            session_rx,
+            ServiceRegistry::new(),
+            server.clone(),
+            watch,
+        ));
+
+        inject
+            .send(Err(SessionError::DecryptionFailed {
+                sender: Box::new(peer()),
+                message_id: 1,
+                suppressed: 0,
+                cause: Box::new(SessionError::SessionClosed),
+            }))
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), &mut demux)
+                .await
+                .is_err(),
+            "the session demux ended on a dropped message"
+        );
+
+        drop(inject);
+        tokio::time::timeout(Duration::from_secs(15), demux)
+            .await
+            .expect("the demux ends when the session channel closes")
+            .unwrap();
+        service.shutdown().await.unwrap();
     }
 
     #[tokio::test]

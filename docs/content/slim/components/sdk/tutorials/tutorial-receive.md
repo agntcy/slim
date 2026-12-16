@@ -147,6 +147,8 @@ Once the session is established, call `get_message_async` in a loop to receive m
                 timeout=datetime.timedelta(seconds=30)
             )
             print("Received:", msg.payload.decode())
+        except slim_bindings.SlimError.DecryptionFailed:
+            continue  # a message was dropped, the session is still open
         except Exception as e:
             if "session closed" in str(e).lower():
                 break
@@ -157,13 +159,19 @@ Once the session is established, call `get_message_async` in a loop to receive m
 
     ```go
     import (
+        "errors"
         "fmt"
         "time"
+
+        slim "github.com/agntcy/slim-bindings-go/v3"
     )
 
     for {
         timeout := 30 * time.Second
         msg, err := session.GetMessageAsync(&timeout)
+        if errors.Is(err, slim.ErrSlimErrorDecryptionFailed) {
+            continue // a message was dropped, the session is still open
+        }
         if err != nil {
             break
         }
@@ -180,6 +188,8 @@ Once the session is established, call `get_message_async` in a loop to receive m
         try {
             ReceivedMessage msg = session.getMessage(Duration.ofSeconds(30));
             System.out.println("Received: " + new String(msg.payload()));
+        } catch (SlimException.DecryptionFailed e) {
+            continue;  // a message was dropped, the session is still open
         } catch (Exception e) {
             break;
         }
@@ -195,6 +205,8 @@ Once the session is established, call `get_message_async` in a loop to receive m
         try {
             val msg = session.getMessageAsync(Duration.ofSeconds(30))
             println("Received: " + String(msg.payload))
+        } catch (e: SlimException.DecryptionFailed) {
+            continue  // a message was dropped, the session is still open
         } catch (e: Exception) {
             break
         }
@@ -209,6 +221,9 @@ Once the session is established, call `get_message_async` in a loop to receive m
             const msg = await session.getMessageAsync(30000);
             console.log("Received:", Buffer.from(msg.payload).toString());
         } catch (e) {
+            if (SlimError.DecryptionFailed.instanceOf(e)) {
+                continue;  // a message was dropped, the session is still open
+            }
             break;  // Session closed or timeout
         }
     }
@@ -223,6 +238,10 @@ Once the session is established, call `get_message_async` in a loop to receive m
         {
             var msg = await session.GetMessageAsync(TimeSpan.FromSeconds(30));
             Console.WriteLine($"Received: {msg.Text}");
+        }
+        catch (SlimException.DecryptionFailed)
+        {
+            continue;  // a message was dropped, the session is still open
         }
         catch (Exception ex) when (ex.Message.Contains("timeout"))
         {
@@ -244,13 +263,16 @@ Once the session is established, call `get_message_async` in a loop to receive m
             const text = String.fromCharCode(...new Uint8Array(msg.payload));
             console.log("Received:", text);
         } catch (e) {
+            if (SlimError.DecryptionFailed.instanceOf(e)) {
+                continue;  // a message was dropped, the session is still open
+            }
             break;  // Session closed or timeout
         }
     }
     ```
 
 !!! note "Messages that cannot be decrypted"
-    On an encrypted (MLS) session, a message that cannot be decrypted or authenticated is dropped, and the receive call fails with a `DecryptionFailed` error (`SessionError::DecryptionFailed` in Rust, the `DecryptionFailed` variant of `SlimError` in the bindings, with a text starting `Message dropped:`). The session stays open, so keep receiving instead of treating it as the end of the session. A message is reported once however often it is retransmitted, and failures with no decrypted message in between are reported on a doubling schedule (the 1st, 2nd, 4th, 8th, ...). In Rust, the error also carries the sender, the message id and the number of failures left out since the previous report.
+    On an encrypted (MLS) session, a message that cannot be decrypted or authenticated is dropped, and the receive call fails with a `DecryptionFailed` error (`SessionError::DecryptionFailed` in Rust, the `DecryptionFailed` variant of `SlimError` in the bindings). Match on the variant, not on the message text. The session stays open, so keep receiving instead of treating it as the end of the session. A message is reported once however often it is retransmitted, and failures with no decrypted message in between are reported on a doubling schedule (the 1st, 2nd, 4th, 8th, ...). In Rust, the error also carries the sender, the message id and the number of failures left out since the previous report.
 
 ## Reply to Messages
 
