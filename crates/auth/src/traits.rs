@@ -182,9 +182,16 @@ pub trait Verifier {
     /// issuer). The credential was checked with [`Verifier::verify_key_binding`] when the
     /// member was admitted.
     ///
-    /// None of the verifiers in this crate (JWT, OIDC, SPIRE, shared secret) overrides this
-    /// method, so they keep rejecting expired tokens. Only a verifier that implements it
-    /// takes them.
+    /// Only for an identity that outlives its tokens: a `did:key` is one, so the verifier
+    /// of its tokens ([`VerifierJwt::with_lapsed_members`](crate::jwt::VerifierJwt))
+    /// takes them. The JWT, OIDC, SPIRE and shared secret verifiers do not override this
+    /// method, so they keep rejecting expired tokens, as does any other verifier that does
+    /// not implement it.
+    ///
+    /// The members of one group have to agree on this. A member whose verifier refuses
+    /// an expired token drops the messages of a member whose credential expired, never
+    /// acknowledges the commits that follow, and so the moderator's removal of a member
+    /// fails.
     ///
     /// The default is [`Verifier::get_subject`], which keeps expiry enforced.
     fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
@@ -192,13 +199,20 @@ pub trait Verifier {
     }
 
     /// [`Verifier::verify_key_binding`] for a credential that is in the tree of a group
-    /// a new member joins, which the joiner checks leaf by leaf. A verifier may accept
-    /// an expired token here, as it may in [`Verifier::get_member_subject`].
+    /// a member joins, which the joiner checks leaf by leaf, and for the member's own
+    /// credential when it creates a group or joins one. A verifier may accept an expired
+    /// token here, as it may in [`Verifier::get_member_subject`], and the members of a
+    /// group have to agree on this in the same way.
     ///
     /// The tree includes the leaf of the member that created the group or signed the
     /// invitation, whom no other member admitted. For those leaves an expired token is
     /// accepted as well, so the freshness of the inviter rests on the verification of
     /// the control messages that carry the invitation.
+    ///
+    /// The credential that a member puts in a commit it makes is not covered: receivers
+    /// check it with [`Verifier::verify_key_binding`], against their own clocks, so
+    /// a verifier that rejects a token issued ahead of time (as the shared secret one
+    /// does, beyond five seconds) needs the members' clocks to agree.
     ///
     /// The default is [`Verifier::verify_key_binding`], which keeps expiry enforced.
     fn verify_member_key_binding(
@@ -263,8 +277,16 @@ pub fn verify_pubkey_claim_binding<V: Verifier + ?Sized>(
     public_key: &[u8],
 ) -> Result<(), AuthError> {
     let claims: serde_json::Value = verifier.get_claims(token)?;
-    let subject = IdentityClaims::subject_from_json(&claims)?;
-    let found = IdentityClaims::public_key_from_json(&claims)?;
+    check_pubkey_claim(&claims, public_key)
+}
+
+/// [`verify_pubkey_claim_binding`] for claims that are verified already.
+pub(crate) fn check_pubkey_claim(
+    claims: &serde_json::Value,
+    public_key: &[u8],
+) -> Result<(), AuthError> {
+    let subject = IdentityClaims::subject_from_json(claims)?;
+    let found = IdentityClaims::public_key_from_json(claims)?;
     let expected = IdentityClaims::encode_public_key(public_key);
     if found != expected {
         return Err(AuthError::PublicKeyMismatch {
