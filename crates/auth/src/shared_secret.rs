@@ -587,6 +587,13 @@ impl TokenProvider for SharedSecret {
             inner: Arc::new(internal),
         })
     }
+
+    fn credential_expires_at(&self) -> Option<std::time::SystemTime> {
+        let issued = self.get_current_timestamp();
+        Some(crate::traits::unix_time(
+            issued.saturating_add(self.inner.validity_window.as_secs()),
+        ))
+    }
 }
 
 impl Verifier for SharedSecret {
@@ -978,6 +985,23 @@ mod tests {
         assert!(s.verify(t2.clone()).is_ok());
         assert!(s.verify(t1).is_err());
         assert!(s.verify(t2).is_err());
+    }
+
+    #[test]
+    fn credential_expires_at_is_one_validity_window_from_now() {
+        let s = SharedSecret::builder("svc", &valid_secret())
+            .validity_window(Duration::from_secs(120))
+            .build()
+            .unwrap();
+        let before = s.get_current_timestamp();
+        let expires = s
+            .credential_expires_at()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let after = s.get_current_timestamp();
+        assert!((before + 120..=after + 120).contains(&expires));
     }
 
     #[test]

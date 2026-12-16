@@ -709,6 +709,13 @@ impl TokenProvider for SpireIdentityManager {
         self.signature_keys = (identity.signature_secret_key, identity.signature_public_key);
         Ok(self)
     }
+
+    fn credential_expires_at(&self) -> Option<std::time::SystemTime> {
+        let svid = self.get_jwt_svid().ok()?;
+        decode_jwt_expiry_unverified(svid.token())
+            .ok()
+            .map(crate::traits::unix_time)
+    }
 }
 
 // Decode JWT expiry (seconds since epoch) without verifying signature and audience.

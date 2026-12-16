@@ -22,7 +22,7 @@ use crate::file_watcher::FileWatcher;
 use crate::identity_binding::IdentityBinding;
 use crate::metadata::MetadataMap;
 use crate::resolver::{Candidate, KeyOwner, KeyResolver};
-use crate::traits::{ExportedIdentity, Signer, StandardClaims, TokenProvider, Verifier};
+use crate::traits::{ExportedIdentity, Signer, StandardClaims, TokenProvider, Verifier, unix_time};
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -757,6 +757,10 @@ impl TokenProvider for SignerJwt {
         self.signature_keys = (identity.signature_secret_key, identity.signature_public_key);
         Ok(self)
     }
+
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        Some(unix_time(self.create_claims().exp))
+    }
 }
 
 impl TokenProvider for StaticTokenProvider {
@@ -783,6 +787,11 @@ impl TokenProvider for StaticTokenProvider {
         _public_key: Vec<u8>,
     ) -> Result<(), AuthError> {
         Err(AuthError::MlsNotSupported)
+    }
+
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        let token = self.get_token().ok()?;
+        extract_exp_claim_unsafe(&token).ok().map(unix_time)
     }
 }
 
@@ -2000,6 +2009,83 @@ mod tests {
 
         let id = signer.get_id().unwrap();
         assert_eq!(id, "test-user-123");
+    }
+
+    fn unix_now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn static_provider_with(claims: serde_json::Value) -> StaticTokenProvider {
+        let token = encode(
+            &JwtHeader::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(b"secret"),
+        )
+        .unwrap();
+        Jwt::<P>::new(
+            StandardClaims::new(unix_now() + 3600),
+            Duration::from_secs(3600),
+            Validation::default(),
+        )
+        .unwrap()
+        .with_static_token(Arc::new(RwLock::new(token)))
+    }
+
+    #[tokio::test]
+    async fn signer_credential_expires_at_follows_the_token_duration() {
+        let signer = JwtBuilder::new()
+            .issuer("test-issuer")
+            .audience(&["test-audience"])
+            .subject("test-user-123")
+            .private_key(&Key {
+                algorithm: Algorithm::HS256,
+                format: KeyFormat::Pem,
+                key: KeyData::Data("secret".to_string()),
+            })
+            .token_duration(Duration::from_secs(90))
+            .build()
+            .unwrap();
+
+        let before = unix_now();
+        let expires = signer
+            .credential_expires_at()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let after = unix_now();
+        assert!((before + 90..=after + 90).contains(&expires));
+
+        let token = TokenProvider::get_token(&signer).unwrap();
+        let minted = extract_exp_claim_unsafe(&token).unwrap();
+        assert!(minted.abs_diff(expires) <= 1);
+    }
+
+    #[test]
+    fn static_token_credential_expires_at_is_the_exp_claim() {
+        let exp = unix_now() + 1200;
+        let provider = static_provider_with(serde_json::json!({ "sub": "static", "exp": exp }));
+        assert_eq!(
+            provider.credential_expires_at(),
+            Some(UNIX_EPOCH + Duration::from_secs(exp))
+        );
+    }
+
+    #[test]
+    fn static_token_without_a_readable_exp_has_no_expiry() {
+        let provider = static_provider_with(serde_json::json!({ "sub": "static" }));
+        assert_eq!(provider.credential_expires_at(), None);
+
+        let unset: StaticTokenProvider = Jwt::<P>::new(
+            StandardClaims::new(unix_now() + 3600),
+            Duration::from_secs(3600),
+            Validation::default(),
+        )
+        .unwrap();
+        assert_eq!(unset.credential_expires_at(), None);
     }
 
     #[tokio::test]
