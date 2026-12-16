@@ -664,8 +664,9 @@ async fn recv_session_message(
     session_rx: &mut AppChannelReceiver,
     recv_timeout: Duration,
 ) -> Option<slim_datapath::api::ProtoMessage> {
+    let deadline = tokio::time::Instant::now() + recv_timeout;
     loop {
-        match tokio::time::timeout(recv_timeout, session_rx.recv()).await {
+        match tokio::time::timeout_at(deadline, session_rx.recv()).await {
             Ok(Some(Ok(msg))) => return Some(msg),
             Ok(Some(Err(SessionError::DecryptionFailed { .. }))) => continue,
             _ => return None,
@@ -1556,6 +1557,28 @@ mod tests {
         let got = recv_session_message(&mut rx, Duration::from_secs(1)).await;
 
         assert!(got.is_some());
+    }
+
+    #[tokio::test]
+    async fn dropped_messages_do_not_extend_the_receive_timeout() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let feeder = tokio::spawn(async move {
+            while tx.send(Err(decryption_failure())).is_ok() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let started = std::time::Instant::now();
+        let got = tokio::time::timeout(
+            Duration::from_secs(5),
+            recv_session_message(&mut rx, Duration::from_millis(200)),
+        )
+        .await;
+        drop(rx);
+        feeder.await.unwrap();
+
+        assert!(matches!(got, Ok(None)), "the receive outlived its timeout");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]
