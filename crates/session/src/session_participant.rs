@@ -19,7 +19,7 @@ use crate::identity_check::{binding_mismatch, same_name};
 use crate::{
     common::{MessageDirection, SessionMessage, SessionOutput},
     errors::SessionError,
-    mls_state::{MlsState, decryption_failure},
+    mls_state::MlsState,
     persistence,
     runtime::maybe_await,
     session_controller::{
@@ -201,7 +201,7 @@ where
                         && let Err(err) =
                             maybe_await!(mls_state.process_message(&mut message, direction))
                     {
-                        return Ok(decryption_failure(&message, err));
+                        return Ok(mls_state.decryption_failure(&message, err));
                     }
 
                     let inner_output = self
@@ -2180,6 +2180,7 @@ mod tests {
             stored_commits_proposals: Default::default(),
             header_integrity_validation_percent: 100,
             identity_binding: slim_auth::identity_binding::IdentityBinding::Warn,
+            decryption_reports: Default::default(),
         });
         let sender = make_name(&["remote", "participant", "v1"]).with_id(100);
         let msg = Message::builder()
@@ -2209,6 +2210,7 @@ mod tests {
         let OutboundMessage::ToApp(Err(SessionError::DecryptionFailed {
             sender: from,
             message_id,
+            suppressed,
             cause,
         })) = &output.messages[0]
         else {
@@ -2216,6 +2218,7 @@ mod tests {
         };
         assert_eq!(**from, sender);
         assert_eq!(*message_id, 42);
+        assert_eq!(*suppressed, 0);
         assert!(matches!(**cause, SessionError::MlsOp(_)));
         assert_eq!(participant.inner.get_messages_count().await, 0);
     }
