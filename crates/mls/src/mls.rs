@@ -8,6 +8,7 @@ use mls_rs::{
     crypto::{SignaturePublicKey, SignatureSecretKey},
     group::ReceivedMessage,
     identity::{SigningIdentity, basic::BasicCredential},
+    storage_provider::in_memory::InMemoryKeyPackageStorage,
     time::MlsTime,
 };
 use std::collections::HashSet;
@@ -122,6 +123,9 @@ where
     /// Group state storage. In-memory by default; disk-backed when constructed
     /// with [`Mls::with_group_state_storage`] so the group survives a restart.
     storage: SlimGroupStateStorage,
+    /// Shared by every client this instance builds, so a key package is found by the client
+    /// that joins the group with it, whichever client generated it.
+    key_packages: InMemoryKeyPackageStorage,
     identity_provider: P,
     identity_verifier: V,
     enforce_pqc: bool,
@@ -178,6 +182,7 @@ where
             client: None,
             group: None,
             storage: SlimGroupStateStorage::in_memory(),
+            key_packages: InMemoryKeyPackageStorage::default(),
             identity_provider,
             identity_verifier,
             enforce_pqc: false,
@@ -240,6 +245,49 @@ where
         Ok((private_key, signing_identity))
     }
 
+    /// A signing identity carrying a token the provider mints now, over its MLS keys.
+    fn mint_signing_identity(&self) -> Result<(SignatureSecretKey, SigningIdentity), MlsError> {
+        let token = self.identity_provider.get_token()?;
+        let (priv_key_bytes, pub_key_bytes) = self.identity_provider.get_signature_keys()?;
+
+        let public_key = SignaturePublicKey::new(pub_key_bytes);
+        let private_key = SignatureSecretKey::new(priv_key_bytes);
+
+        let basic_cred = BasicCredential::new(token.into_bytes());
+        let signing_identity = SigningIdentity::new(basic_cred.into_credential(), public_key);
+        Ok((private_key, signing_identity))
+    }
+
+    /// A client whose signing identity carries a token minted now. The client built at
+    /// initialization signs with the token of that moment, which a verifier stops accepting
+    /// once it lapses, so what a member publishes later, a key package or a new group, is made
+    /// by this one.
+    fn fresh_client(&self) -> Result<Client<SlimClientConfig<V>>, MlsError> {
+        if self.client.is_none() {
+            return Err(MlsError::ClientNotInitialized);
+        }
+        let (private_key, signing_identity) = self.mint_signing_identity()?;
+        self.make_client(private_key, signing_identity)
+    }
+
+    fn make_client(
+        &self,
+        private_key: SignatureSecretKey,
+        signing_identity: SigningIdentity,
+    ) -> Result<Client<SlimClientConfig<V>>, MlsError> {
+        Ok(Client::builder()
+            .identity_provider(SlimIdentityProvider::new(self.identity_verifier.clone()))
+            .crypto_provider(crate::crypto::default_crypto_provider())
+            .group_state_storage(self.storage.clone())
+            .key_package_repo(self.key_packages.clone())
+            .signing_identity(
+                signing_identity,
+                private_key,
+                ciphersuite_for(self.enforce_pqc)?,
+            )
+            .build())
+    }
+
     /// The committer's identity for a commit's path leaf, with a token minted now.
     /// The credential in the group's leaf may have expired, and receivers check the
     /// path leaf of a commit as a fresh credential.
@@ -293,7 +341,7 @@ where
 
     pub async fn create_group(&mut self) -> Result<Vec<u8>, MlsError> {
         tracing::debug!("Creating new MLS group");
-        let client = self.client.as_ref().ok_or(MlsError::ClientNotInitialized)?;
+        let client = self.fresh_client()?;
 
         tracing::debug!("calling mls-rs client.create_group");
         let group = client
@@ -328,7 +376,7 @@ where
 
     pub async fn generate_key_package(&self) -> Result<KeyPackageMsg, MlsError> {
         debug!("Generating key package");
-        let client = self.client.as_ref().ok_or(MlsError::ClientNotInitialized)?;
+        let client = self.fresh_client()?;
 
         let key_package = client
             .generate_key_package_message(
@@ -780,20 +828,7 @@ where
                 self.generate_and_install_signing_identity(false).await?
             };
 
-        let crypto_provider = crate::crypto::default_crypto_provider();
-
-        let identity_provider = SlimIdentityProvider::new(self.identity_verifier.clone());
-
-        let ciphersuite = ciphersuite_for(self.enforce_pqc)?;
-
-        let client = Client::builder()
-            .identity_provider(identity_provider)
-            .crypto_provider(crypto_provider)
-            .group_state_storage(self.storage.clone())
-            .signing_identity(signing_identity, private_key, ciphersuite)
-            .build();
-
-        Ok(client)
+        self.make_client(private_key, signing_identity)
     }
 
     pub async fn initialize(&mut self) -> Result<(), MlsError> {

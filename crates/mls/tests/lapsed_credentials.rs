@@ -249,11 +249,12 @@ async fn a_member_cannot_join_such_a_group_when_the_verifier_does_not_allow_it()
 async fn a_new_member_with_a_lapsed_credential_is_still_refused() {
     let (mut alice, _bob, clock) = lapsed_group(true).await;
     let dave = member("dave", &clock, true).await;
+    let key_package = dave.mls.generate_key_package().unwrap();
     clock.lapse();
 
     let err = alice
         .mls
-        .add_member(&dave.mls.generate_key_package().unwrap())
+        .add_member(&key_package)
         .err()
         .expect("the member should be refused");
     assert!(
@@ -342,4 +343,38 @@ async fn a_credential_update_replaces_a_lapsed_one() {
 
     assert_same_epoch(&alice, &bob);
     assert_same_epoch(&alice, &carol);
+}
+
+#[tokio::test]
+async fn a_key_package_carries_a_credential_minted_when_it_is_made() {
+    let clock = Clock::default();
+    let mut dave = member("dave", &clock, false).await;
+    clock.lapse();
+    let mut alice = member("alice", &clock, false).await;
+    alice.mls.create_group().unwrap();
+
+    let added = alice
+        .mls
+        .add_member(&dave.mls.generate_key_package().unwrap())
+        .unwrap();
+    dave.mls.process_welcome(&added.welcome_message).unwrap();
+
+    assert_same_epoch(&alice, &dave);
+}
+
+#[tokio::test]
+async fn a_group_is_created_with_a_credential_minted_when_it_is_created() {
+    let clock = Clock::default();
+    let mut alice = member("alice", &clock, false).await;
+    clock.lapse();
+    let mut bob = member("bob", &clock, false).await;
+    alice.mls.create_group().unwrap();
+
+    let added = alice
+        .mls
+        .add_member(&bob.mls.generate_key_package().unwrap())
+        .unwrap();
+    bob.mls.process_welcome(&added.welcome_message).unwrap();
+
+    assert_same_epoch(&alice, &bob);
 }
