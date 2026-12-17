@@ -69,6 +69,8 @@ With a trust list of peer keys, such as a JWKS of `did:key` identities, every li
 
 **Use when:** Service-to-service authentication with an existing identity provider, or when per-application credential differentiation is needed without a full PKI.
 
+A data plane client configured with `type: oidc` fetches its own token from the provider, using a client secret, an inline refresh token, or a refresh token held in a file that is rewritten whenever the provider rotates it. A client with none of these falls back to the credentials that `slimctl login` saved. See [OIDC Authentication](../components/data-plane/config.md#oidc-authentication) for the three flows, when to use each, and the access token cache.
+
 ### did:key
 
 The application's identity is the [`did:key`](https://w3c-ccg.github.io/did-key-spec/) of an Ed25519 key that it holds. When the application sends a message, SLIM signs a short-lived JWT with that key (`EdDSA`) whose issuer and subject are the `did:key`. A receiver verifies it against a **trust anchor**, the JWKS of the public keys of the applications it accepts, and checks that the token's subject is the `did:key` of the key that signed it. No identity provider, certificate authority or shared secret is involved: an application is identified by its key, and the receiver decides whose keys it trusts.
@@ -133,5 +135,6 @@ SLIM integrates with SPIRE by consuming JWT-SVIDs from the SPIRE Workload API. T
 ## Related
 
 - [Naming](./naming.md) — How SLIM names map to application identities
+- [OIDC Authentication](../components/data-plane/config.md#oidc-authentication) - Configure the three OIDC client flows for a data plane client
 - [SLIM Data Plane Configuration](../components/data-plane/config.md) — Configure TLS, mTLS, shared secret, and JWT on a SLIM node
 - [Kubernetes Deployment](../deploy/kubernetes.md) — Deploy SLIM with SPIRE in Kubernetes

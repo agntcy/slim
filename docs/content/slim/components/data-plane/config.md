@@ -699,6 +699,96 @@ All authentication options documented in this section can be used in any context
       type: none
     ```
 
+### OIDC Authentication
+
+`type: oidc` delegates token issuance to an external OIDC provider. A client spends the credential it is configured with at the provider's token endpoint and presents the access token it gets back. A server verifies that token against the issuer's JWKS and, when `policy` is set, evaluates the policy against its claims. Endpoints are discovered from `{issuer_url}/.well-known/openid-configuration` the first time a token is needed.
+
+`issuer_url` must be `https` (plain `http` is accepted only for a loopback host), and the discovered `token_endpoint` must share the issuer's origin.
+
+`issuer_url` is always required. The other fields are:
+
+| Field | Applies to | Description |
+|-------|------------|-------------|
+| `issuer_url` | both, required | Issuer URL: discovery base and, for a server, the expected `iss` |
+| `client_id` | client, required | OAuth2 client identifier. Defaults to the stored one in the [slimctl credentials flow](#credentials-written-by-slimctl-login) |
+| `client_secret` | client | Client credentials flow |
+| `refresh_token` | client | Inline refresh token flow; also accepts a token substituted with `${file:...}` |
+| `refresh_token_file` | client | File-backed refresh token flow |
+| `access_token_file` | client | Optional access token cache, used with `refresh_token_file` |
+| `scope` | client | Scope sent with the token request; client credentials flow only |
+| `timeout` | client | HTTP timeout for token requests, default `30s` |
+| `audience` | server, required | Expected `aud` claim |
+| `jwks_ttl` | server | JWKS cache TTL, default `1h` |
+| `claim_cache_ttl` | server | Cache TTL for merged JWT and userinfo claims; absent means no caching |
+| `policy` | server | `rego`, `rego_file` or `cel`, evaluated against the claims on every request |
+
+A client takes its credential from the first of these that is set, in order: `refresh_token_file`, `refresh_token`, `client_secret`, `~/.slimctl/credentials.yaml`.
+
+#### Client Credentials
+
+The client exchanges a stable secret for an access token and renews it before it expires. Use this for service-to-service connections where the provider issues a secret that does not rotate.
+
+```yaml
+auth:
+  type: oidc
+  issuer_url: "https://auth.example.com"
+  client_id: "slim-client"
+  client_secret: "${env:SLIM_CLIENT_SECRET}"  # or ${file:...}
+  scope: "openid"
+```
+
+See `config/oidc-policy-filter/example-client-config.yaml` for a complete file.
+
+#### Inline Refresh Token
+
+```yaml
+auth:
+  type: oidc
+  issuer_url: "https://auth.example.com"
+  client_id: "slim-client"
+  refresh_token: "${file:/run/secrets/refresh_token}"
+```
+
+The value is only read: nothing writes a rotated token back, so a provider that rotates on every exchange invalidates this token after its first use. Use this for short-lived or programmatic clients, such as an invocation that already holds a token, where the process ends before a second exchange is due.
+
+#### File-Backed Refresh Token
+
+Recommended for long-lived processes. The token is read from `refresh_token_file` and, when the provider rotates it, the new value is written back to the same path (mode 0600 on Unix) before the new access token is handed out. A restart resumes the chain instead of replaying a token the provider has already invalidated.
+
+```yaml
+auth:
+  type: oidc
+  issuer_url: "https://auth.example.com"
+  client_id: "slim-client"
+  refresh_token_file: "/var/lib/slim/refresh_token"
+  access_token_file: "/var/lib/slim/access_token"  # optional
+```
+
+- A missing or empty `refresh_token_file` is an error and the client does not start. Create it from a token the provider issued, for example by copying `~/.slimctl/refresh_token` after a `slimctl login`.
+- A sibling `<refresh_token_file>.lock` serialises exchanges, so processes that share a file do not spend the same token twice.
+- `access_token_file` is an optional companion cache. A still-valid access token found there seeds the in-memory cache, sparing a restart both a token endpoint round trip and a rotation. Refreshed access tokens are written back to it too. A missing or stale cache is ignored rather than fatal.
+- `refresh_token_file` takes precedence over an inline `refresh_token` and over `client_secret`.
+- A refresh token serves one process at a time: whoever exchanges it invalidates the copy everyone else holds. Give each long-lived consumer its own file.
+
+See `config/oidc-policy-filter/example-client-config-refresh-token.yaml` for a complete file.
+
+#### Credentials written by slimctl login
+
+When `client_secret`, `refresh_token` and `refresh_token_file` are all absent, the client loads `~/.slimctl/credentials.yaml`, which `slimctl login` writes after an authorization code flow with PKCE:
+
+```bash
+slimctl login --client-id slim-client \
+  --discovery-uri https://auth.example.com/.well-known/openid-configuration
+```
+
+- The stored `issuer` must match `issuer_url`, otherwise the client reports that no identity provider is configured and does not start.
+- The stored refresh token is used, and rotations are written back to the same file (mode 0600 on Unix), so the next command starts from the live token.
+- A `client_id` in the configuration overrides the stored one; when it is absent, the stored `client_id` is used.
+- `slimctl` itself authenticates with the access token, as `static_jwt`, and never spends the refresh token. Re-run `slimctl login` when commands stop authenticating.
+
+!!! note
+    The same block configures a server, which needs `audience` and usually `policy` instead. See `config/oidc-policy-filter/example-server-config.yaml` and [Authentication](../../architecture/authentication.md).
+
 ### JWT Key Configuration
 
 JWT keys support multiple formats and algorithms.
@@ -1731,6 +1821,7 @@ The `endpoint` field can be configured as either a network address or a Unix soc
 | `basic` | ✅ | ✅ | Username/password | `username`, `password` |
 | `jwt` | ✅ | ✅ | Dynamic JWT generation | `key` (with `algorithm`, `format`, `key.file` or `key.data`) |
 | `static_jwt` | ❌ | ✅ | Pre-generated JWT from file | `file` |
+| `oidc` | ✅ | ✅ | Tokens from an external OIDC provider | `issuer_url`; `audience` on a server, `client_id` plus one credential on a client |
 | `none` | ✅ | ✅ | No authentication | None |
 
 !!! note
