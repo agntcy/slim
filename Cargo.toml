@@ -124,7 +124,7 @@ kube = { version = "5.2", default-features = false, features = [
 ] }
 
 lazy_static = "1.5.0"
-libsqlite3-sys = { version = ">=0.17.2, <0.40.0", features = ["bundled"] }
+libsqlite3-sys = { version = ">=0.17.2, <0.41.0", features = ["bundled"] }
 lru = "0.19.0"
 maybe-async = "0.2.10"
 minijinja = { version = "2.24.0", features = ["json"] }
@@ -136,7 +136,7 @@ mls-rs-crypto-awslc = { version = "0.28.0" }
 mls-rs-crypto-webcrypto = { version = "0.16" }
 # Plain (statically-bundled) SQLite backend for the persistence crate; values
 # are encrypted by us via aws-lc-rs, so no SQLCipher/OpenSSL is linked.
-mls-rs-provider-sqlite = { version = "0.23", default-features = false, features = [
+mls-rs-provider-sqlite = { version = "0.24", default-features = false, features = [
     "sqlite-bundled",
 ] }
 notify = "8.0.0"
