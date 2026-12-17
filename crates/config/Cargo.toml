@@ -64,10 +64,6 @@ tracing = { workspace = true }
 tracing-test = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
-[target.'cfg(windows)'.dependencies]
-async-io = { workspace = true }
-uds_windows = { workspace = true }
-
 # Browser build: a minimal client config + gloo-net WebSocket connect. Auth,
 # TLS, proxy and gRPC are intentionally excluded (the browser handles wss://
 # TLS, and header/query-token auth is layered above).
@@ -79,6 +75,10 @@ http = { workspace = true }
 percent-encoding = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4", "js"] }
+
+[target.'cfg(windows)'.dependencies]
+async-io = { workspace = true }
+uds_windows = { workspace = true }
 
 [build-dependencies]
 protoc-bin-vendored = { workspace = true }

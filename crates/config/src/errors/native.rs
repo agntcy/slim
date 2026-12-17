@@ -83,7 +83,7 @@ pub enum ConfigError {
     #[error("invalid unix domain socket path")]
     UnixSocketInvalidPath(#[source] http::Error),
 
-    #[cfg(target_family = "unix")]
+    #[cfg(any(target_family = "unix", windows))]
     #[error("failed to connect to unix domain socket")]
     UnixSocketConnect(#[source] std::io::Error),
 
@@ -136,7 +136,7 @@ impl ConfigError {
             ConfigError::TransportError(_) => true,
 
             // Unix domain socket
-            #[cfg(target_family = "unix")]
+            #[cfg(any(target_family = "unix", windows))]
             ConfigError::UnixSocketConnect(_) => true,
 
             // WebSocket

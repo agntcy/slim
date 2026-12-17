@@ -656,7 +656,7 @@ mod tests {
         assert!(matches!(err, ConfigError::UnixSocketUnsupported));
     }
 
-    #[cfg(target_family = "unix")]
+    #[cfg(any(target_family = "unix", windows))]
     #[tokio::test]
     async fn test_map_transport_error_maps_io() {
         let endpoint = tonic::transport::Endpoint::from_static("http://localhost");
