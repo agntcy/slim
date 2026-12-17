@@ -585,9 +585,9 @@ dependencies = [
 
 [[package]]
 name = "cel"
-version = "0.15.1"
+version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ee00ca70a340fd46f1f92f1df34ccaf2991f9d33bd70cdebd0746b6ae5bf334"
+checksum = "0d7008e7aec1c7ea461e0c670b9d2aaf8fc8049ab10de26647a2065c7c9c5446"
 dependencies = [
  "antlr4rust",
  "base64 0.22.1",
@@ -2206,9 +2206,9 @@ dependencies = [
 
 [[package]]
 name = "mls-rs-crypto-awslc"
-version = "0.28.1"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdbe81b94f3c3201c0ff1eb959de6441633bbb22ca6d4cac161f7b26696a790d"
+checksum = "9a9200d8987cfdba02f4cd1afa83c19b831987e007e18810103bb5dceeb6ad64"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
