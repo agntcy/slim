@@ -4029,6 +4029,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5258,6 +5269,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#app-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        App Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#transport-authentication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5495,6 +5517,10 @@
 <td>JDK 17 or higher</td>
 </tr>
 <tr>
+<td><strong>Kotlin</strong></td>
+<td>2.1 or newer (the artifact is built with Kotlin 2.2.0)</td>
+</tr>
+<tr>
 <td><strong>Package</strong></td>
 <td><a href="https://central.sonatype.com/artifact/io.agntcy.slim/slim-bindings-kotlin"><code>slim-bindings-kotlin</code></a> on Maven Central</td>
 </tr>
@@ -5515,7 +5541,7 @@
 <div class="tabbed-block">
 <p>Add to your <code>build.gradle.kts</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="n">dependencies</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;io.agntcy.slim:slim-bindings-kotlin:3.3.9&quot;</span><span class="p">)</span>
+<span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;io.agntcy.slim:slim-bindings-kotlin:3.5.0&quot;</span><span class="p">)</span>
 <span class="w">    </span><span class="c1">// the async APIs are suspend functions; runBlocking/launch come from here</span>
 <span class="w">    </span><span class="n">implementation</span><span class="p">(</span><span class="s">&quot;org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1&quot;</span><span class="p">)</span>
 <span class="p">}</span>
@@ -5523,7 +5549,7 @@
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="n">dependencies</span><span class="w"> </span><span class="o">{</span>
-<span class="w">    </span><span class="n">implementation</span><span class="w"> </span><span class="s1">&#39;io.agntcy.slim:slim-bindings-kotlin:3.3.9&#39;</span>
+<span class="w">    </span><span class="n">implementation</span><span class="w"> </span><span class="s1">&#39;io.agntcy.slim:slim-bindings-kotlin:3.5.0&#39;</span>
 <span class="w">    </span><span class="n">implementation</span><span class="w"> </span><span class="s1">&#39;org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1&#39;</span>
 <span class="o">}</span>
 </code></pre></div>
@@ -5532,7 +5558,7 @@
 <div class="highlight"><pre><span></span><code><span class="nt">&lt;dependency&gt;</span>
 <span class="w">  </span><span class="nt">&lt;groupId&gt;</span>io.agntcy.slim<span class="nt">&lt;/groupId&gt;</span>
 <span class="w">  </span><span class="nt">&lt;artifactId&gt;</span>slim-bindings-kotlin<span class="nt">&lt;/artifactId&gt;</span>
-<span class="w">  </span><span class="nt">&lt;version&gt;</span>3.3.9<span class="nt">&lt;/version&gt;</span>
+<span class="w">  </span><span class="nt">&lt;version&gt;</span>3.5.0<span class="nt">&lt;/version&gt;</span>
 <span class="nt">&lt;/dependency&gt;</span>
 <span class="nt">&lt;dependency&gt;</span>
 <span class="w">  </span><span class="nt">&lt;groupId&gt;</span>org.jetbrains.kotlinx<span class="nt">&lt;/groupId&gt;</span>
@@ -5615,6 +5641,31 @@
 <span class="kd">val</span><span class="w"> </span><span class="nv">session</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="na">createSessionAndWaitAsync</span><span class="p">(</span><span class="n">sessionConfig</span><span class="p">,</span><span class="w"> </span><span class="n">remoteName</span><span class="p">)</span>
 </code></pre></div>
 <p><code>SessionConfig</code> declares no default arguments, so every field must be passed. <code>maxRetries</code> is a <code>UInt</code>, <code>interval</code> a <code>java.time.Duration</code>, and <code>mlsSettings = null</code> disables MLS.</p>
+<h2 id="app-identity">App Identity</h2>
+<p>An app is created with one of three identities, described in <a href="../tutorials/tutorial-app/#other-app-identities">Creating an App</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Identity</th>
+<th>Call on <code>Service</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared secret (development only)</td>
+<td><code>createAppWithSecret(name, secret)</code></td>
+</tr>
+<tr>
+<td><code>did:key</code></td>
+<td><code>createAppWithDidKey(name, privateKeyPem, trustedKeys, direction)</code></td>
+</tr>
+<tr>
+<td>Custom (<code>IdentityProvider</code> and <code>IdentityVerifier</code>)</td>
+<td><code>createAppWithCustomIdentity(name, provider, verifier, direction)</code></td>
+</tr>
+</tbody>
+</table>
+<p>The did:key and custom calls also have <code>suspend</code> variants ending in <code>Async</code>, and <code>App</code> has matching constructors (<code>App.newWithDidKey</code>, <code>App.newWithCustomIdentity</code>). The top-level <code>didKeyOfPrivateKey(privateKeyPem)</code> returns an app's <code>did:key</code>, and <code>generateSignatureKeys()</code> creates a key pair for a custom <code>IdentityProvider</code>.</p>
 <h2 id="transport-authentication">Transport Authentication</h2>
 <p>Separate from the app identity passed to <code>createAppWithSecret</code>, the gRPC connection to a SLIM node can carry its own credentials via <code>ClientConfig.auth</code>.</p>
 <h3 id="oidc-client-credentials">OIDC (client credentials)</h3>
@@ -5670,13 +5721,11 @@
 <span class="w">    </span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;oidc&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;issuer_url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://auth.example.com&quot;</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">&quot;client_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;my-client&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;audience&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slim&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">&quot;policy&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;cel&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;\&quot;admin\&quot; in claims.groups&quot;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="nt">&quot;client_secret&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;s3cr3t&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>The schema matches the <a href="https://github.com/agntcy/slim/blob/slim-v2.0.0/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository.</p>
+<p>The format follows the <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/schema/client-config.schema.json">client configuration schema</a> in the slim repository. The generated schema does not yet list the <code>oidc</code> auth type; its field names follow <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/client.rs"><code>crates/config/src/client.rs</code></a> and <a href="https://github.com/agntcy/slim/blob/main/crates/config/src/auth/oidc.rs"><code>crates/config/src/auth/oidc.rs</code></a>.</p>
 <h2 id="slimrpc">SLIMRPC</h2>
 <p>The Kotlin SDK includes SLIMRPC support for Protobuf-based RPC over SLIM. Install the <code>protoc-gen-slimrpc-kotlin</code> plugin and add it to your <code>buf.gen.yaml</code> alongside the standard Java protobuf plugin. See the <a href="../slimrpc/compiler/">SLIMRPC Compiler</a> and the <a href="../tutorials/slimrpc/tutorial-serve/">Serving</a> and <a href="../tutorials/slimrpc/tutorial-client/">Client</a> tutorials.</p>
 <p>Generated code lives in the <code>io.agntcy.slim.bindings.slimrpc</code> package.</p>
@@ -5750,6 +5799,11 @@ task<span class="w"> </span>examples:rpc:client
 <tr>
 <td>Windows</td>
 <td>x86_64</td>
+<td>Supported</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td>aarch64</td>
 <td>Supported</td>
 </tr>
 </tbody>

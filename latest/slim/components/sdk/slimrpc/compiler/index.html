@@ -5454,19 +5454,21 @@ cargo<span class="w"> </span>build<span class="w"> </span>--release
 protoc<span class="w"> </span>--slimrpc-python_out<span class="o">=</span>example_service<span class="w"> </span>--python_out<span class="o">=</span>example_service<span class="w"> </span>example.proto
 
 <span class="c1"># Go</span>
-protoc<span class="w"> </span>--slimrpc-go_out<span class="o">=</span>types<span class="w"> </span>--go_out<span class="o">=</span>types<span class="w"> </span>example.proto
+protoc<span class="w"> </span>--slimrpc-go_out<span class="o">=</span>types<span class="w"> </span>--go_out<span class="o">=</span>types<span class="w"> </span>--go_opt<span class="o">=</span><span class="nv">paths</span><span class="o">=</span>source_relative<span class="w"> </span>example.proto
 
 <span class="c1"># Java</span>
 protoc<span class="w"> </span>--slimrpc-java_out<span class="o">=</span>src/main/java<span class="w"> </span>--java_out<span class="o">=</span>src/main/java<span class="w"> </span>example.proto
 
 <span class="c1"># Kotlin</span>
-protoc<span class="w"> </span>--slimrpc-kotlin_out<span class="o">=</span>slimrpc<span class="w"> </span>--kotlin_out<span class="o">=</span>types<span class="w"> </span>example.proto
+protoc<span class="w"> </span>--slimrpc-kotlin_out<span class="o">=</span>slimrpc<span class="w"> </span>--java_out<span class="o">=</span>types<span class="w"> </span>--kotlin_out<span class="o">=</span>types<span class="w"> </span>example.proto
 
 <span class="c1"># C#</span>
 protoc<span class="w"> </span>--slimrpc-csharp_out<span class="o">=</span>Generated<span class="w"> </span>--csharp_out<span class="o">=</span>Generated<span class="w"> </span>example.proto
 
 <span class="c1"># Node.js / TypeScript</span>
-protoc<span class="w"> </span>--slimrpc-node_out<span class="o">=</span>types<span class="w"> </span>--es_out<span class="o">=</span>types<span class="w"> </span>example.proto
+protoc<span class="w"> </span>--plugin<span class="o">=</span>protoc-gen-es<span class="o">=</span>./node_modules/.bin/protoc-gen-es<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--es_out<span class="o">=</span>types<span class="w"> </span>--es_opt<span class="o">=</span><span class="nv">target</span><span class="o">=</span>ts,import_extension<span class="o">=</span>js<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--slimrpc-node_out<span class="o">=</span>types<span class="w"> </span>example.proto
 </code></pre></div>
 <h2 id="generated-code">Generated Code</h2>
 <p>Each language generates:</p>

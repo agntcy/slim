@@ -5664,11 +5664,11 @@
 <span class="w">        </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="p">}</span>
-<span class="nx">response</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">streamUnary</span><span class="p">.</span><span class="nx">CloseAndRecv</span><span class="p">()</span>
+<span class="nx">summary</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">streamUnary</span><span class="p">.</span><span class="nx">CloseAndRecv</span><span class="p">()</span>
 <span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
 <span class="p">}</span>
-<span class="nx">fmt</span><span class="p">.</span><span class="nx">Println</span><span class="p">(</span><span class="s">&quot;Response:&quot;</span><span class="p">,</span><span class="w"> </span><span class="nx">response</span><span class="p">.</span><span class="nx">ExampleString</span><span class="p">,</span><span class="w"> </span><span class="nx">response</span><span class="p">.</span><span class="nx">ExampleInteger</span><span class="p">)</span>
+<span class="nx">fmt</span><span class="p">.</span><span class="nx">Println</span><span class="p">(</span><span class="s">&quot;Response:&quot;</span><span class="p">,</span><span class="w"> </span><span class="nx">summary</span><span class="p">.</span><span class="nx">ExampleString</span><span class="p">,</span><span class="w"> </span><span class="nx">summary</span><span class="p">.</span><span class="nx">ExampleInteger</span><span class="p">)</span>
 </code></pre></div>
 </div>
 <div class="tabbed-block">
@@ -5898,11 +5898,12 @@
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="n">channel</span><span class="p">.</span><span class="na">close</span><span class="p">();</span>
+<div class="highlight"><pre><span></span><code><span class="n">channel</span><span class="p">.</span><span class="na">closeBlocking</span><span class="p">(</span><span class="kc">null</span><span class="p">);</span>
 </code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="highlight"><pre><span></span><code><span class="n">channel</span><span class="p">.</span><span class="na">close</span><span class="p">()</span>
+<div class="highlight"><pre><span></span><code><span class="c1">// inside a coroutine; outside one, use channel.closeBlocking(null)</span>
+<span class="n">channel</span><span class="p">.</span><span class="na">closeAsync</span><span class="p">(</span><span class="kc">null</span><span class="p">)</span>
 </code></pre></div>
 </div>
 <div class="tabbed-block">
@@ -5920,7 +5921,8 @@
 <ul>
 <li><a href="https://github.com/agntcy/slim-bindings/blob/main/python/examples/slimrpc/simple/client.py">Python client example</a></li>
 <li><a href="https://github.com/agntcy/slim-bindings/blob/main/go/examples/slimrpc/simple/cmd/client/client.go">Go client example</a></li>
-<li><a href="https://github.com/agntcy/slim-bindings/tree/main/kotlin/examples/slimrpc/simple">Java/Kotlin client example</a></li>
+<li><a href="https://github.com/agntcy/slim-bindings/blob/main/java/examples/slimrpc/simple/src/main/java/com/example_service/example/client/SlimrpcClientMain.java">Java client example</a></li>
+<li><a href="https://github.com/agntcy/slim-bindings/blob/main/kotlin/examples/slimrpc/simple/src/main/kotlin/com/example_service/example/client/SlimrpcClientMain.kt">Kotlin client example</a></li>
 <li><a href="https://github.com/agntcy/slim-bindings/blob/main/node/examples/slimrpc/simple/client.ts">Node.js client example</a></li>
 <li><a href="https://github.com/agntcy/slim-bindings/tree/main/dotnet/Slim.Examples.SlimRpc">.NET client example</a></li>
 </ul>

@@ -5585,9 +5585,9 @@
 <h2 id="session-state-persistence">Session State Persistence</h2>
 <p>Group sessions can be configured to persist their state to an encrypted, SQLite-backed key-value store (provided by the <code>agntcy-slim-persistence</code> crate). When persistence is enabled:</p>
 <ul>
-<li>MLS group state and session metadata survive application restarts</li>
-<li>On restart, the session layer restores from the store and the participant can re-enter the group without repeating the discovery, invite, and welcome handshake</li>
-<li>The state store is encrypted at rest; the encryption key is derived from the application's identity material</li>
+<li>MLS group state and session metadata survive application restarts.</li>
+<li>On restart, the session layer restores from the store and the participant can re-enter the group without repeating the discovery, invite, and welcome handshake.</li>
+<li>The state store is encrypted at rest (AES-256-GCM) with a key derived from a passphrase or raw key you supply; without one, the key is derived from the public app name, which detects tampering but does not keep the store confidential.</li>
 </ul>
 <p>Persistence is optional and configured at the app level when building the session. When disabled (the default), all session state is in-memory and lost on process exit.</p>
 <h2 id="use-cases">Use Cases</h2>

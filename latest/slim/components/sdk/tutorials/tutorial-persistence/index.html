@@ -5364,7 +5364,7 @@
 </ul>
 <p>For conceptual background see <a href="../../../../architecture/sessions/group/#session-state-persistence">Session State Persistence</a> and <a href="../../../../architecture/sessions/group/#participant-liveness-and-disconnection-detection">Participant Liveness and Disconnection Detection</a>.</p>
 <h2 id="step-1-create-an-app-with-persistence-enabled">Step 1: Create an App with Persistence Enabled</h2>
-<p>Instead of <code>create_app_with_secret</code>, use <code>create_app_with_persistence</code>. Pass a <code>PersistenceConfig</code> specifying the storage directory and a passphrase to encrypt the state at rest.</p>
+<p>Instead of <code>create_app_with_secret</code>, use <code>create_app_with_persistence</code> (Rust: <code>create_app_with_direction_and_persistence</code>). Pass a <code>PersistenceConfig</code> specifying the storage directory and a passphrase to encrypt the state at rest.</p>
 <div class="admonition warning">
 <p class="admonition-title">Passphrase</p>
 <p>Always set a passphrase in production. Without one, the store is authenticated but not confidential — anyone who can read the database file and knows the app name can decrypt it.</p>
@@ -5769,7 +5769,7 @@
 
 <span class="c1">// Each restored session is immediately usable</span>
 <span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">session</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">sessions</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">publishAndWaitAsync</span><span class="p">(</span><span class="nx">Buffer</span><span class="p">.</span><span class="kr">from</span><span class="p">(</span><span class="s2">&quot;back online&quot;</span><span class="p">),</span><span class="w"> </span><span class="kc">undefined</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">);</span>
+<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">publishAndWaitAsync</span><span class="p">(</span><span class="ow">new</span><span class="w"> </span><span class="nx">TextEncoder</span><span class="p">().</span><span class="nx">encode</span><span class="p">(</span><span class="s2">&quot;back online&quot;</span><span class="p">).</span><span class="nx">buffer</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">,</span><span class="w"> </span><span class="kc">undefined</span><span class="p">);</span>
 <span class="p">}</span>
 </code></pre></div>
 </div>

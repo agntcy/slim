@@ -5520,8 +5520,8 @@
 <h2 id="install-the-channel-manager">Install the Channel Manager</h2>
 <p>The Channel Manager is available as a pre-built container image, or can be built from source.</p>
 <h3 id="docker">Docker</h3>
-<div class="highlight"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/agntcy/slim/channel-manager:3.4.6
-docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>./config.yaml:/config.yaml<span class="w"> </span>ghcr.io/agntcy/slim/channel-manager:3.4.6<span class="w"> </span>--config-file<span class="w"> </span>/config.yaml
+<div class="highlight"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/agntcy/slim/channel-manager:3.5.2
+docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>./config.yaml:/config.yaml<span class="w"> </span>ghcr.io/agntcy/slim/channel-manager:3.5.2<span class="w"> </span>--config-file<span class="w"> </span>/config.yaml
 </code></pre></div>
 <p>The image is distroless and runs as a non-root user, with <code>/channel-manager</code> as its entrypoint. For containers and Kubernetes beyond this one command — bind addresses, secrets, volumes and the Helm chart — see the <a href="../deploy/">Deployment Guide</a>. The steps below run the binary directly.</p>
 <h3 id="build-from-source">Build from Source</h3>
@@ -5614,6 +5614,7 @@ slimctl<span class="w"> </span>channel-manager<span class="w"> </span>did-key<sp
 <div class="tabbed-block">
 <p>The channel-manager crate ships the signing side of its own verifier, so a Rust client does not reimplement the format:</p>
 <div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">agntcy_slim_channel_manager</span><span class="p">::</span><span class="n">grant</span><span class="p">::{</span><span class="n">ChannelCreation</span><span class="p">,</span><span class="w"> </span><span class="n">SigningKey</span><span class="p">};</span>
+<span class="k">use</span><span class="w"> </span><span class="n">agntcy_slim_channel_manager</span><span class="p">::</span><span class="n">proto</span><span class="p">::</span><span class="n">CreateChannelRequest</span><span class="p">;</span>
 
 <span class="kd">let</span><span class="w"> </span><span class="n">key</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">SigningKey</span><span class="p">::</span><span class="n">from_pkcs8_pem</span><span class="p">(</span><span class="o">&amp;</span><span class="n">std</span><span class="p">::</span><span class="n">fs</span><span class="p">::</span><span class="n">read_to_string</span><span class="p">(</span><span class="s">&quot;owner.pem&quot;</span><span class="p">)</span><span class="o">?</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
 
@@ -6009,6 +6010,7 @@ slimctl<span class="w"> </span>channel-manager<span class="w"> </span>did-key<sp
 <span class="p">};</span>
 <span class="k">use</span><span class="w"> </span><span class="n">prost</span><span class="p">::</span><span class="n">Message</span><span class="p">;</span>
 <span class="k">use</span><span class="w"> </span><span class="n">slim_rpc</span><span class="p">::{</span><span class="n">Context</span><span class="p">,</span><span class="w"> </span><span class="n">RpcError</span><span class="p">,</span><span class="w"> </span><span class="n">Server</span><span class="p">};</span>
+<span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">sync</span><span class="p">::</span><span class="n">Arc</span><span class="p">;</span>
 
 <span class="kd">let</span><span class="w"> </span><span class="n">server</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Server</span><span class="p">::</span><span class="n">new_with_connection_and_runtime</span><span class="p">(</span>
 <span class="w">    </span><span class="n">app</span><span class="p">.</span><span class="n">clone</span><span class="p">(),</span>
@@ -6018,6 +6020,8 @@ slimctl<span class="w"> </span>channel-manager<span class="w"> </span>did-key<sp
 <span class="w">    </span><span class="nb">None</span><span class="p">,</span>
 <span class="p">);</span>
 
+<span class="c1">// SigningKey isn&#39;t Clone: share it with the handler through an Arc</span>
+<span class="kd">let</span><span class="w"> </span><span class="n">key</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Arc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">key</span><span class="p">);</span>
 <span class="n">server</span><span class="p">.</span><span class="n">register_unary_unary</span><span class="p">(</span>
 <span class="w">    </span><span class="n">APPROVAL_SERVICE</span><span class="p">,</span>
 <span class="w">    </span><span class="n">APPROVAL_METHOD</span><span class="p">,</span>
@@ -6118,6 +6122,10 @@ slimctl<span class="w"> </span>channel-manager<span class="w"> </span>did-key<sp
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="s">&quot;crypto/ed25519&quot;</span>
+<span class="w">    </span><span class="s">&quot;errors&quot;</span>
+<span class="w">    </span><span class="s">&quot;time&quot;</span>
+
 <span class="w">    </span><span class="nx">slim_rpc</span><span class="w"> </span><span class="s">&quot;github.com/agntcy/slim-bindings-go/v3/slim_rpc&quot;</span>
 <span class="w">    </span><span class="nx">pb</span><span class="w"> </span><span class="s">&quot;example.com/gen/channel-manager/v1&quot;</span>
 <span class="w">    </span><span class="s">&quot;google.golang.org/protobuf/proto&quot;</span>
