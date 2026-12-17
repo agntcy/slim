@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2](https://github.com/agntcy/slim/compare/slim-controller-v0.14.1...slim-controller-v0.14.2) - 2026-12-17
+
+### Other
+
+- bump Rust toolchain to 1.100.1 ([#2501](https://github.com/agntcy/slim/pull/2501))
+
 ## [0.14.1](https://github.com/agntcy/slim/compare/slim-controller-v0.14.0...slim-controller-v0.14.1) - 2026-11-26
 
 ### Other

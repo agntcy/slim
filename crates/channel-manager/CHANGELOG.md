@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0](https://github.com/agntcy/slim/compare/slim-channel-manager-v3.5.2...slim-channel-manager-v4.0.0) - 2026-12-17
+
+### Fixed
+
+- *(session)* [**breaking**] tell the application when a message cannot be decrypted ([#2508](https://github.com/agntcy/slim/pull/2508))
+
 ## [3.5.2](https://github.com/agntcy/slim/compare/slim-channel-manager-v3.5.1...slim-channel-manager-v3.5.2) - 2026-11-26
 
 ### Other
