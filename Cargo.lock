@@ -302,7 +302,6 @@ dependencies = [
  "agntcy-slim-config",
  "agntcy-slim-proto",
  "agntcy-slim-testing",
- "agntcy-slim-tracing",
  "agntcy-slim-version",
  "anyhow",
  "arc-swap",
