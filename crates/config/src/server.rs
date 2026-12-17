@@ -363,13 +363,13 @@ impl ServerConfig {
         match self.resolved_transport() {
             TransportProtocol::Grpc => {
                 let routes = handler
-                    .grpc_routes()
+                    .grpc_routes(self)
                     .ok_or(ConfigError::HandlerMissingGrpcSupport)?;
                 self.run_grpc_server_with_routes(routes, watch).await
             }
             TransportProtocol::Websocket => {
                 let on_accepted = handler
-                    .on_websocket_accepted()
+                    .on_websocket_accepted(self)
                     .ok_or(ConfigError::HandlerMissingWebSocketSupport)?;
                 self.run_websocket_server(watch, on_accepted).await
             }

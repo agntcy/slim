@@ -107,10 +107,6 @@ struct MessageProcessorInternal {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     server_require_header_mac: bool,
 
-    /// Maximum gRPC message size (bytes) for server-accepted connections (see [`ServerConfig::max_message_size`]).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    server_max_message_size: usize,
-
     /// Timeout for link negotiation to complete.
     negotiation_timeout: std::time::Duration,
 
@@ -157,7 +153,6 @@ impl MessageProcessor {
             service_id,
             String::new(),
             false,
-            slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64() as usize,
             enforce_pqc,
             std::time::Duration::from_secs(5),
             false,
@@ -177,7 +172,6 @@ impl MessageProcessor {
             service_id,
             deployment_name,
             server_config.require_header_mac,
-            server_config.max_message_size.as_u64() as usize,
             enforce_pqc,
             std::time::Duration::from_secs(server_config.negotiation_timeout_secs),
             relay_peer_publishes,
@@ -188,7 +182,6 @@ impl MessageProcessor {
         service_id: String,
         deployment_name: String,
         server_require_header_mac: bool,
-        server_max_message_size: usize,
         server_enforce_pqc: bool,
         negotiation_timeout: std::time::Duration,
         relay_peer_publishes: bool,
@@ -203,7 +196,6 @@ impl MessageProcessor {
             service_id,
             deployment_name,
             server_require_header_mac,
-            server_max_message_size,
             server_enforce_pqc,
             negotiation_timeout,
             relay_peer_publishes,
@@ -237,14 +229,6 @@ impl MessageProcessor {
             );
         }
 
-        if config.max_message_size.as_u64() as usize != self.internal.server_max_message_size {
-            warn!(
-                configured = %config.max_message_size,
-                processor = self.internal.server_max_message_size,
-                "server max_message_size differs from MessageProcessor; inbound connections use the processor value set at construction (prefer MessageProcessor::new_with_server_config)",
-            );
-        }
-
         if config.tls_setting.config.enforce_pqc != self.internal.server_enforce_pqc {
             warn!(
                 configured = config.tls_setting.config.enforce_pqc,
@@ -261,7 +245,11 @@ impl MessageProcessor {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    async fn handle_websocket_accepted(&self, accepted: AcceptedWebSocketConnection) {
+    async fn handle_websocket_accepted(
+        &self,
+        accepted: AcceptedWebSocketConnection,
+        max_message_size: usize,
+    ) {
         let cancellation_token = CancellationToken::new();
         let streams =
             websocket::spawn_transport_tasks(accepted.websocket, cancellation_token.clone());
@@ -270,7 +258,7 @@ impl MessageProcessor {
             .with_remote_addr(accepted.remote_addr)
             .with_local_addr(accepted.local_addr)
             .with_require_header_mac(self.internal.server_require_header_mac)
-            .with_max_message_size(self.internal.server_max_message_size)
+            .with_max_message_size(max_message_size)
             .with_cancellation_token(Some(cancellation_token.clone()));
 
         debug!(
@@ -2042,23 +2030,58 @@ impl MessageProcessor {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ServerHandler for MessageProcessor {
-    fn grpc_routes(&self) -> Option<tonic::service::Routes> {
-        let max_message_size = self.internal.server_max_message_size;
-        let svc = DataPlaneServiceServer::from_arc(Arc::new(self.clone()))
-            .max_decoding_message_size(max_message_size)
-            .max_encoding_message_size(max_message_size);
+    fn grpc_routes(&self, config: &ServerConfig) -> Option<tonic::service::Routes> {
+        let max_message_size = config.max_message_size.as_u64() as usize;
+        let svc = DataPlaneServiceServer::new(GrpcDataPlane {
+            processor: self.clone(),
+            max_message_size,
+        })
+        .max_decoding_message_size(max_message_size)
+        .max_encoding_message_size(max_message_size);
         Some(tonic::service::Routes::new(svc))
     }
 
-    fn on_websocket_accepted(&self) -> Option<websocket_server::OnAcceptedWebSocket> {
+    fn on_websocket_accepted(
+        &self,
+        config: &ServerConfig,
+    ) -> Option<websocket_server::OnAcceptedWebSocket> {
         let processor = self.clone();
+        let max_message_size = config.max_message_size.as_u64() as usize;
         Some(Arc::new(move |accepted| {
             let processor = processor.clone();
-            Box::pin(async move { processor.handle_websocket_accepted(accepted).await })
+            Box::pin(async move {
+                processor
+                    .handle_websocket_accepted(accepted, max_message_size)
+                    .await
+            })
         }))
     }
 }
 
+/// gRPC data plane service of a single server: the processor plus the settings
+/// of the server the connections are accepted on.
+#[cfg(not(target_arch = "wasm32"))]
+struct GrpcDataPlane {
+    processor: MessageProcessor,
+    max_message_size: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tonic::async_trait]
+impl DataPlaneService for GrpcDataPlane {
+    type OpenChannelStream = Pin<Box<dyn Stream<Item = Result<Message, Status>> + Send + 'static>>;
+
+    async fn open_channel(
+        &self,
+        request: Request<tonic::Streaming<Message>>,
+    ) -> Result<Response<Self::OpenChannelStream>, Status> {
+        self.processor
+            .accept_grpc_channel(request, self.max_message_size)
+    }
+}
+
+/// Serving the processor directly (without a [`ServerConfig`]) uses the default
+/// message size limit. [`ServerHandler::grpc_routes`] applies the one of the server.
 #[cfg(not(target_arch = "wasm32"))]
 #[tonic::async_trait]
 impl DataPlaneService for MessageProcessor {
@@ -2068,6 +2091,20 @@ impl DataPlaneService for MessageProcessor {
         &self,
         request: Request<tonic::Streaming<Message>>,
     ) -> Result<Response<Self::OpenChannelStream>, Status> {
+        self.accept_grpc_channel(
+            request,
+            slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64() as usize,
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl MessageProcessor {
+    fn accept_grpc_channel(
+        &self,
+        request: Request<tonic::Streaming<Message>>,
+        max_message_size: usize,
+    ) -> Result<Response<<GrpcDataPlane as DataPlaneService>::OpenChannelStream>, Status> {
         let remote_addr = request.remote_addr();
         let local_addr = request.local_addr();
 
@@ -2078,7 +2115,7 @@ impl DataPlaneService for MessageProcessor {
             .with_remote_addr(remote_addr)
             .with_local_addr(local_addr)
             .with_require_header_mac(self.internal.server_require_header_mac)
-            .with_max_message_size(self.internal.server_max_message_size);
+            .with_max_message_size(max_message_size);
 
         debug!(
             remote = ?connection.remote_addr(),
@@ -2104,9 +2141,7 @@ impl DataPlaneService for MessageProcessor {
         })?;
 
         let out_stream = ReceiverStream::new(rx);
-        Ok(Response::new(
-            Box::pin(out_stream) as Self::OpenChannelStream
-        ))
+        Ok(Response::new(Box::pin(out_stream)))
     }
 }
 
