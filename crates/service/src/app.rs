@@ -1030,6 +1030,25 @@ mod tests {
             .build_publish()
             .unwrap();
 
+        // A join request that fails verification builds no session.
+        app.session_layer
+            .handle_message_from_slim(join_request.clone())
+            .await
+            .unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(app.session_layer.pool_size(), 0);
+        assert!(
+            rx_app.try_recv().is_err(),
+            "bad identity must not produce a NewSession notification"
+        );
+
+        // Set the right identity and sign the request
+        join_request
+            .get_slim_header_mut()
+            .set_identity(identity.get_token().unwrap());
+        slim_session::testing::sign_control_message(&mut join_request, &identity).unwrap();
+
         app.session_layer
             .handle_message_from_slim(join_request.clone())
             .await
@@ -1043,22 +1062,6 @@ mod tests {
         })
         .await
         .expect("the session must be built");
-
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert!(
-            rx_app.try_recv().is_err(),
-            "bad identity must not produce a NewSession notification"
-        );
-
-        // Set the right identity
-        join_request
-            .get_slim_header_mut()
-            .set_identity(identity.get_token().unwrap());
-
-        app.session_layer
-            .handle_message_from_slim(join_request.clone())
-            .await
-            .unwrap();
 
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(
