@@ -142,6 +142,7 @@ nav:
               - Point to Point: slim/architecture/sessions/session-p2p.md
               - Groups: slim/architecture/sessions/group.md
           - Authentication: slim/architecture/authentication.md
+          - Custom Identity: slim/architecture/custom-identity.md
       - Components:
           - slim/components/index.md
           - SLIM Data Plane:
