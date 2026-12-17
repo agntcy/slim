@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.2](https://github.com/agntcy/slim/compare/slim-config-v0.18.1...slim-config-v0.18.2) - 2026-12-17
+
+### Added
+
+- *(auth)* report when a provider's credential expires ([#2511](https://github.com/agntcy/slim/pull/2511))
+- *(mls)* let a verifier accept expired credentials of existing members ([#2509](https://github.com/agntcy/slim/pull/2509))
+
+### Fixed
+
+- *(auth)* trim whitespace from static JWT token files ([#2517](https://github.com/agntcy/slim/pull/2517))
+- *(auth)* apply the configured duration to JWT signers ([#2472](https://github.com/agntcy/slim/pull/2472))
+
+### Other
+
+- *(deps)* lock file maintenance ([#2492](https://github.com/agntcy/slim/pull/2492))
+
 ## [0.18.1](https://github.com/agntcy/slim/compare/slim-config-v0.18.0...slim-config-v0.18.1) - 2026-11-26
 
 ### Other

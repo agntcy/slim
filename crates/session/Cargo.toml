@@ -2,7 +2,7 @@
 name = "agntcy-slim-session"
 edition = { workspace = true }
 license = { workspace = true }
-version = "0.8.2"
+version = "0.9.0"
 description = "SLIM session internal implementation."
 
 [lib]
@@ -14,6 +14,10 @@ name = "slim_session"
 # default and not part of any default feature set, so it never becomes de
 # facto public API — see the `fuzzing` module in `src/lib.rs`.
 fuzzing = []
+# Exposes `testing::sign_control_message` as `#[doc(hidden)] pub`, so tests in
+# other crates can send control messages that pass end-to-end verification.
+# Off by default and not covered by semver; enabled only as a dev-dependency.
+testing = []
 
 [dependencies]
 agntcy-slim-auth = { workspace = true }

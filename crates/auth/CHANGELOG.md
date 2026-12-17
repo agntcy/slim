@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.2](https://github.com/agntcy/slim/compare/slim-auth-v0.19.1...slim-auth-v0.19.2) - 2026-12-17
+
+### Added
+
+- *(session)* renew the credential in a member's leaf before it expires ([#2515](https://github.com/agntcy/slim/pull/2515))
+- *(auth)* report when a provider's credential expires ([#2511](https://github.com/agntcy/slim/pull/2511))
+- *(mls)* let a verifier accept expired credentials of existing members ([#2509](https://github.com/agntcy/slim/pull/2509))
+
+### Fixed
+
+- *(auth)* trim whitespace from static JWT token files ([#2517](https://github.com/agntcy/slim/pull/2517))
+- *(deps)* bump dalek crates to fix RUSTSEC-2026-0620 ([#2481](https://github.com/agntcy/slim/pull/2481))
+
+### Other
+
+- bump Rust toolchain to 1.100.1 ([#2501](https://github.com/agntcy/slim/pull/2501))
+
 ## [0.19.1](https://github.com/agntcy/slim/compare/slim-auth-v0.19.0...slim-auth-v0.19.1) - 2026-11-26
 
 ### Other

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0](https://github.com/agntcy/slim/compare/slim-service-v0.15.1...slim-service-v0.16.0) - 2026-12-17
+
+### Added
+
+- *(session)* renew the credential in a member's leaf before it expires ([#2515](https://github.com/agntcy/slim/pull/2515))
+- *(mls)* let a verifier accept expired credentials of existing members ([#2509](https://github.com/agntcy/slim/pull/2509))
+
+### Fixed
+
+- *(session)* verify the join request sender before building the session ([#2521](https://github.com/agntcy/slim/pull/2521))
+- *(session)* [**breaking**] tell the application when a message cannot be decrypted ([#2508](https://github.com/agntcy/slim/pull/2508))
+
 ## [0.15.1](https://github.com/agntcy/slim/compare/slim-service-v0.15.0...slim-service-v0.15.1) - 2026-11-26
 
 ### Other
