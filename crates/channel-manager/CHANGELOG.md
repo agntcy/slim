@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [4.0.0](https://github.com/agntcy/slim/compare/slim-channel-manager-v3.5.2...slim-channel-manager-v4.0.0) - 2026-12-17
+## [3.6.0](https://github.com/agntcy/slim/compare/slim-channel-manager-v3.5.2...slim-channel-manager-v3.6.0) - 2026-12-17
 
 ### Fixed
 

@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "agntcy-slim-bindings"
-version = "4.0.0"
+version = "3.6.0"
 dependencies = [
  "agntcy-slim",
  "agntcy-slim-auth",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "agntcy-slim-channel-manager"
-version = "4.0.0"
+version = "3.6.0"
 dependencies = [
  "agntcy-slim",
  "agntcy-slim-auth",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "agntcy-slim-rpc"
-version = "4.0.0"
+version = "3.6.0"
 dependencies = [
  "agntcy-slim-auth",
  "agntcy-slim-bindings",
