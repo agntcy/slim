@@ -98,6 +98,9 @@ pub enum DataPathError {
     #[error("inter-node ephemeral key generation failed")]
     LinkKeyGeneration,
 
+    #[error("message too large: {size} bytes exceeds the maximum of {max} bytes")]
+    MessageTooLarge { size: usize, max: usize },
+
     #[error("message TTL expired")]
     TtlExpired,
 }

@@ -248,6 +248,11 @@ pub struct ClientConfig {
     #[schemars(with = "String")]
     pub request_timeout: DurationString,
 
+    /// Maximum size (in MiB) of a single gRPC message, applied to both
+    /// encoding and decoding. Messages larger than this are rejected.
+    #[serde(default = "crate::default_max_message_size")]
+    pub max_message_size: u32,
+
     /// ReadBufferSize.
     pub buffer_size: Option<usize>,
 
@@ -304,6 +309,7 @@ impl Default for ClientConfig {
             proxy: ProxyConfig::default(),
             connect_timeout: default_connect_timeout(),
             request_timeout: default_request_timeout(),
+            max_message_size: crate::DEFAULT_MAX_MESSAGE_SIZE_MIB,
             buffer_size: None,
             headers: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -434,6 +440,13 @@ impl ClientConfig {
     pub fn with_request_timeout(self, request_timeout: Duration) -> Self {
         Self {
             request_timeout: request_timeout.into(),
+            ..self
+        }
+    }
+
+    pub fn with_max_message_size(self, max_message_size: u32) -> Self {
+        Self {
+            max_message_size,
             ..self
         }
     }

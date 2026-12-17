@@ -44,3 +44,12 @@ cfg_if::cfg_if! {
         pub mod websocket;
     }
 }
+
+/// Default maximum size (in MiB) of a single message exchanged over a gRPC
+/// connection. Matches the tonic default decoding limit.
+pub const DEFAULT_MAX_MESSAGE_SIZE_MIB: u32 = 4;
+
+/// Default for `max_message_size` in serde-deserialized configurations.
+pub(crate) fn default_max_message_size() -> u32 {
+    DEFAULT_MAX_MESSAGE_SIZE_MIB
+}

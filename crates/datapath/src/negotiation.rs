@@ -93,6 +93,7 @@ where
             conn_type_to_link(params.connection_type),
             params.node_id,
             params.deployment_name,
+            Some(connection.local_max_message_size_mib()),
         );
 
         connection.send(negotiation_msg).await.map_err(|e| {
@@ -129,6 +130,13 @@ where
     let payload = msg.get_link_negotiation_payload().ok_or_else(|| {
         DataPathError::NegotiationError("missing link negotiation payload".to_string())
     })?;
+
+    // Legacy peers do not advertise a limit: they use the tonic default.
+    connection.set_peer_max_message_size_mib(
+        payload
+            .max_message_size
+            .unwrap_or(slim_config::DEFAULT_MAX_MESSAGE_SIZE_MIB),
+    );
 
     let link_id = &payload.link_id;
     let remote_version = &payload.slim_version;
@@ -348,6 +356,7 @@ where
             reply_conn_type,
             params.node_id,
             params.deployment_name,
+            Some(connection.local_max_message_size_mib()),
         );
         connection.send(reply).await.map_err(|e| {
             DataPathError::NegotiationError(format!(

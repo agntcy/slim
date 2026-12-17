@@ -1687,7 +1687,8 @@ The `endpoint` field can be configured as either a network address or a Unix soc
 | `tls.client_ca` | CaSource | ❌ | `none` | Client CA for mTLS | Optional (enables client cert verification) |
 | `tls.tls_version` | string | ❌ | `"tls1.3"` | TLS protocol version | - |
 | `http2_only` | boolean | ❌ | `true` | HTTP/2 only mode | - |
-| `max_frame_size` | integer | ❌ | `4` | Max message size (MiB) | - |
+| `max_frame_size` | integer | ❌ | `4` | HTTP/2 max frame size (MiB) | - |
+| `max_message_size` | integer | ❌ | `4` | Max gRPC message size (MiB), for encoding and decoding | - |
 | `max_concurrent_streams` | integer | ❌ | `100` | Max concurrent streams | - |
 | `read_buffer_size` | integer | ❌ | `1048576` | Read buffer (bytes) | - |
 | `write_buffer_size` | integer | ❌ | `1048576` | Write buffer (bytes) | - |

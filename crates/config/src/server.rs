@@ -102,6 +102,11 @@ pub struct ServerConfig {
     /// Maximum size (in MiB) of messages accepted by the server.
     pub max_frame_size: Option<u32>,
 
+    /// Maximum size (in MiB) of a single gRPC message, applied to both
+    /// encoding and decoding. Messages larger than this are rejected.
+    #[serde(default = "crate::default_max_message_size")]
+    pub max_message_size: u32,
+
     /// MaxConcurrentStreams sets the limit on the number of concurrent streams to each ServerTransport.
     pub max_concurrent_streams: Option<u32>,
 
@@ -192,6 +197,7 @@ impl Default for ServerConfig {
             tls_setting: TLSSetting::default(),
             http2_only: default_http2_only(),
             max_frame_size: Some(4),
+            max_message_size: crate::DEFAULT_MAX_MESSAGE_SIZE_MIB,
             max_concurrent_streams: Some(100),
             max_header_list_size: None,
             read_buffer_size: Some(1024 * 1024),
@@ -280,6 +286,13 @@ impl ServerConfig {
 
     pub fn with_http2_only(self, http2_only: bool) -> Self {
         Self { http2_only, ..self }
+    }
+
+    pub fn with_max_message_size(self, max_message_size: u32) -> Self {
+        Self {
+            max_message_size,
+            ..self
+        }
     }
 
     pub fn with_max_frame_size(self, max_frame_size: Option<u32>) -> Self {
