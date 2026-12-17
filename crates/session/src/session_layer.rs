@@ -1178,9 +1178,10 @@ where
 
     /// Builds the session on its own task, so the receive loop is not held while its
     /// MLS state is created (key generation and a foreign provider's callbacks, on
-    /// first use). The id is reserved for the duration, so a repeated JoinRequest
-    /// meanwhile is dropped, and the number of concurrent builds is bounded, since
-    /// the sender is not yet verified. A full slot pool drops the request before
+    /// first use). The sender is verified on that task before the build. The id is
+    /// reserved for the duration, so a repeated JoinRequest meanwhile is dropped,
+    /// and the number of concurrent verifications and builds is bounded by the
+    /// join build slots. A full slot pool drops the request before
     /// spawning, rather than queuing an unverified message; the moderator
     /// retransmits it up to `max_retries` times.
     fn handle_join_request(
@@ -1230,6 +1231,19 @@ where
         session_type: ProtoSessionType,
         local_name: ProtoName,
     ) -> Result<(), SessionError> {
+        // The new controller always verifies the JoinRequest and drops it when the
+        // check fails, so a sender that cannot pass it would only make the layer
+        // build a session (MLS state, key generation) that then sits in the pool.
+        // Verify first; the controller still applies identity binding and replay
+        // protection.
+        if let Err(e) =
+            crate::session_controller::verify_identity(&message, &self.identity_verifier, true)
+                .await
+        {
+            debug!(%id, error = %e.chain(), "dropping join request: identity verification failed");
+            return Ok(());
+        }
+
         let new_session = match session_type {
             ProtoSessionType::PointToPoint => {
                 let conf = crate::SessionConfig::from_join_request(
@@ -2348,23 +2362,39 @@ mod tests {
         );
     }
 
-    // Regression test for: multicast join fails in default unreliable mode.
-    // timer_settings=None is valid (means fire-and-forget); the subscriber must
-    // not reject it with "missing payload: timer options".
-    #[tokio::test]
-    async fn test_multicast_join_request_unreliable_mode_is_accepted() {
-        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+    const JOIN_TEST_SECRET: &str = "abcdefghijklmnopqrstuvwxyz012345";
 
+    type SecretSessionLayer = Arc<SessionLayer<SharedSecret, SharedSecret>>;
+
+    /// A layer that verifies with a shared secret, unlike the mocks, which accept
+    /// any identity.
+    fn setup_secret_session_layer() -> (SecretSessionLayer, SlimReceiver, AppReceiver) {
+        let (tx_slim, rx_slim) = mpsc::channel(16);
+        let (tx_app, rx_app) = mpsc::channel(16);
+        let session_layer = Arc::new(SessionLayer::new(
+            make_name(&["test", "app", "v1"]),
+            SharedSecret::new("local", JOIN_TEST_SECRET).unwrap(),
+            SharedSecret::new("local", JOIN_TEST_SECRET).unwrap(),
+            12345u64,
+            tx_slim,
+            tx_app,
+            Direction::Bidirectional,
+            "test-service".to_string(),
+            false,
+        ));
+        (session_layer, rx_slim, rx_app)
+    }
+
+    fn multicast_join_request(session_layer: &SecretSessionLayer) -> Message {
         let local_name = make_name(&["local", "app", "v1"]);
         session_layer.add_app_name(local_name.clone(), 0);
 
-        let source = make_name(&["remote", "app", "v1"]).with_id(1);
         // channel and control must share the same name prefix but have distinct non-null IDs
         let channel = make_name(&["ch", "data", "v1"]).with_id(10);
         let control = make_name(&["ch", "data", "v1"]).with_id(11);
 
-        let message = Message::builder()
-            .source(source)
+        Message::builder()
+            .source(make_name(&["remote", "app", "v1"]).with_id(1))
             .destination(local_name.with_id(session_layer.app_id()))
             .identity("")
             .forward_to(0)
@@ -2385,7 +2415,27 @@ mod tests {
                     .as_content(),
             )
             .build_publish()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn sign_as(message: &mut Message, auth: &SharedSecret) {
+        message
+            .get_slim_header_mut()
+            .set_identity(auth.get_token().unwrap());
+        crate::session_controller::sign_outbound_control_message(message, auth).unwrap();
+    }
+
+    // Regression test for: multicast join fails in default unreliable mode.
+    // timer_settings=None is valid (means fire-and-forget); the subscriber must
+    // not reject it with "missing payload: timer options".
+    #[tokio::test]
+    async fn test_multicast_join_request_unreliable_mode_is_accepted() {
+        let (session_layer, _rx_slim, _rx_app) = setup_secret_session_layer();
+        let mut message = multicast_join_request(&session_layer);
+        sign_as(
+            &mut message,
+            &SharedSecret::new("remote", JOIN_TEST_SECRET).unwrap(),
+        );
 
         let result = session_layer.handle_message_from_slim(message).await;
         assert!(
@@ -2402,5 +2452,43 @@ mod tests {
         .await
         .expect("the session must be built");
         assert_eq!(session_layer.pool_size(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_unverified_join_request_builds_no_session() {
+        let unsigned = None;
+        let other_secret =
+            Some(SharedSecret::new("remote", "zyxwvutsrqponmlkjihgfedcba543210").unwrap());
+
+        for signer in [unsigned, other_secret] {
+            let (session_layer, _rx_slim, _rx_app) = setup_secret_session_layer();
+            let mut message = multicast_join_request(&session_layer);
+            if let Some(auth) = &signer {
+                sign_as(&mut message, auth);
+            }
+
+            session_layer
+                .handle_message_from_slim(message)
+                .await
+                .unwrap();
+
+            // The task is done once it has given its slot back.
+            let slots = &session_layer.join_build_slots;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while slots.available_permits()
+                    < SessionLayer::<SharedSecret, SharedSecret>::JOIN_BUILD_SLOTS
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the join task must finish");
+            assert_eq!(
+                session_layer.pool_size(),
+                0,
+                "a join request that fails verification must not build a session"
+            );
+            assert!(session_layer.to_notify.read().is_empty());
+        }
     }
 }
