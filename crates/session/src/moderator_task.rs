@@ -49,6 +49,9 @@ pub enum ModeratorTask {
     // we need to notify all the participant in the
     // group and wait for the acks
     CloseOrDisconnect(NotifyParticipants),
+    // the moderator replaced the credential in its own MLS leaf and the
+    // members have to apply the commit
+    Renew(NotifyParticipants),
     // this task is used to track a local status update
     // (the moderator is going online/offline).
     // here we don't need any state as the message and the
@@ -83,6 +86,7 @@ impl ModeratorTask {
             ModeratorTask::Update(t) => t.ack_tx.take(),
             ModeratorTask::UpdateLocalStatus() => None,
             ModeratorTask::Rejoin(_) => None,
+            ModeratorTask::Renew(_) => None,
         }
     }
 
@@ -162,6 +166,7 @@ impl TaskUpdate for ModeratorTask {
             ModeratorTask::Remove(task) => task.commit_start(timer_id),
             ModeratorTask::Update(task) => task.commit_start(timer_id),
             ModeratorTask::CloseOrDisconnect(task) => task.commit_start(timer_id),
+            ModeratorTask::Renew(task) => task.commit_start(timer_id),
             ModeratorTask::Rejoin(task) => task.commit_start(timer_id),
             _ => Err(unsupported_phase()),
         }
@@ -180,6 +185,7 @@ impl TaskUpdate for ModeratorTask {
             ModeratorTask::Remove(task) => task.update_phase_completed(timer_id),
             ModeratorTask::Update(task) => task.update_phase_completed(timer_id),
             ModeratorTask::CloseOrDisconnect(task) => task.update_phase_completed(timer_id),
+            ModeratorTask::Renew(task) => task.update_phase_completed(timer_id),
             ModeratorTask::Rejoin(task) => task.update_phase_completed(timer_id),
             _ => Err(unsupported_phase()),
         }
@@ -191,6 +197,7 @@ impl TaskUpdate for ModeratorTask {
             ModeratorTask::Remove(task) => task.task_complete(),
             ModeratorTask::Update(task) => task.task_complete(),
             ModeratorTask::CloseOrDisconnect(task) => task.task_complete(),
+            ModeratorTask::Renew(task) => task.task_complete(),
             ModeratorTask::Rejoin(task) => task.task_complete(),
             ModeratorTask::UpdateLocalStatus() => true,
         }
@@ -202,6 +209,7 @@ impl TaskUpdate for ModeratorTask {
             ModeratorTask::Remove(task) => task.partial_success(),
             ModeratorTask::Update(task) => task.partial_success(),
             ModeratorTask::CloseOrDisconnect(task) => task.partial_success(),
+            ModeratorTask::Renew(task) => task.partial_success(),
             ModeratorTask::Rejoin(task) => task.partial_success(),
             ModeratorTask::UpdateLocalStatus() => true,
         }
