@@ -335,6 +335,13 @@
     "aliases": []
   },
   {
+    "version": "slim-v3.6.0",
+    "title": "slim-v3.6.0",
+    "aliases": [
+      "latest"
+    ]
+  },
+  {
     "version": "slim-v3.5.2",
     "title": "slim-v3.5.2",
     "aliases": []
@@ -2087,9 +2094,7 @@
   {
     "version": "3.5.2",
     "title": "3.5.2",
-    "aliases": [
-      "latest"
-    ]
+    "aliases": []
   },
   {
     "version": "2.0.0-alpha.0",
