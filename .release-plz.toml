@@ -48,6 +48,11 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 Signed-off-by: agntcy-automation[bot] <269490587+agntcy-automation[bot]@users.noreply.github.com>
 '''
 
+# The "node" group shares one version. A breaking (`!`) commit that touches
+# any member bumps the whole group to the next major, even when only the app
+# crates break. To hold the node back, commit its version to main (Cargo.toml
+# and Cargo.lock, not the changelogs) before the release PR: release-plz keeps
+# an unpublished local version as it is.
 [[package]]
 name = "agntcy-slim-version"
 publish = true
