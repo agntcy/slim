@@ -341,6 +341,21 @@ impl MessageProcessor {
         &self.internal.remote_sync
     }
 
+    /// Returns `(size, max)` when `message`, received on `conn_index`, is larger
+    /// than the message size agreed on the link during negotiation.
+    pub(crate) fn exceeds_negotiated_limit(
+        &self,
+        conn_index: u64,
+        message: &Message,
+    ) -> Option<(usize, usize)> {
+        let max = self
+            .forwarder()
+            .get_connection(conn_index)?
+            .max_message_size();
+        let size = prost::Message::encoded_len(message);
+        (size > max).then_some((size, max))
+    }
+
     /// Verify SLIM header MAC for inter-node traffic only (local app connections skip this).
     pub(crate) fn verify_remote_header_mac(
         &self,
@@ -1777,6 +1792,16 @@ impl MessageProcessor {
                                 match result {
                                     Ok(msg) => {
                                         if !is_local
+                                            && let Some((size, max)) = self_clone
+                                                .exceeds_negotiated_limit(conn_index, &msg)
+                                        {
+                                            warn!(
+                                                %conn_index, size, max,
+                                                "dropping message above the negotiated max_message_size",
+                                            );
+                                            continue;
+                                        }
+                                        if !is_local
                                             && !msg.is_link()
                                             && !msg.is_subscription_ack()
                                             && let Err(e) = self_clone
@@ -2430,13 +2455,13 @@ mod tests {
         let mib = 1024 * 1024;
         let (conn, reply) = negotiate_as_server(Some(2 * mib as u64), 8 * mib).await;
         assert_eq!(conn.max_message_size(), 2 * mib);
-        // the reply advertises the local limit
+        // the reply carries the agreed limit, so both ends use the same value
         assert_eq!(
             reply
                 .get_link_negotiation_payload()
                 .unwrap()
                 .max_message_size_bytes,
-            Some(8 * mib as u64)
+            Some(2 * mib as u64)
         );
 
         let (conn, _) = negotiate_as_server(Some(16 * mib as u64), 8 * mib).await;
@@ -2457,6 +2482,43 @@ mod tests {
         // A legacy peer does not send the field: assume the 4 MiB tonic default.
         let (conn, _) = negotiate_as_server(None, 16 * 1024 * 1024).await;
         assert_eq!(conn.max_message_size(), 4 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn inbound_message_above_the_agreed_limit_is_detected() {
+        let processor = MessageProcessor::new();
+        let (tx, _rx) = mpsc::channel(16);
+        let conn = Connection::new(ConnType::Remote, Channel::Server(tx))
+            .with_max_message_size(1024 * 1024);
+        let conn_id = processor
+            .forwarder()
+            .on_connection_established(conn, None)
+            .unwrap();
+
+        let make = |len: usize| {
+            Message::builder()
+                .source(ProtoName::from_strings(["org", "ns", "source"]))
+                .destination(ProtoName::from_strings(["org", "ns", "dst"]))
+                .application_payload("text/plain", vec![0u8; len])
+                .build_publish()
+                .unwrap()
+        };
+        assert!(
+            processor
+                .exceeds_negotiated_limit(conn_id, &make(1024))
+                .is_none()
+        );
+        let (size, max) = processor
+            .exceeds_negotiated_limit(conn_id, &make(2 * 1024 * 1024))
+            .unwrap();
+        assert!(size > max);
+        assert_eq!(max, 1024 * 1024);
+        // unknown connection: nothing to enforce
+        assert!(
+            processor
+                .exceeds_negotiated_limit(u64::MAX, &make(1024))
+                .is_none()
+        );
     }
 
     #[tokio::test]

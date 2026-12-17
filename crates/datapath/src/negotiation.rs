@@ -358,7 +358,8 @@ where
             reply_conn_type,
             params.node_id,
             params.deployment_name,
-            Some(connection.local_max_message_size() as u64),
+            // The agreed limit, so both ends adopt the same value.
+            Some(connection.max_message_size() as u64),
         );
         connection.send(reply).await.map_err(|e| {
             DataPathError::NegotiationError(format!(
