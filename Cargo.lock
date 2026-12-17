@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agntcy-slim"
-version = "3.5.2"
+version = "3.6.0"
 dependencies = [
  "agntcy-slim-config",
  "agntcy-slim-service",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "agntcy-slim-control-plane"
-version = "3.5.2"
+version = "3.6.0"
 dependencies = [
  "agntcy-slim-auth",
  "agntcy-slim-config",
@@ -577,11 +577,11 @@ dependencies = [
 
 [[package]]
 name = "agntcy-slim-version"
-version = "3.5.2"
+version = "3.6.0"
 
 [[package]]
 name = "agntcy-slimctl"
-version = "3.5.2"
+version = "3.6.0"
 dependencies = [
  "agntcy-slim",
  "agntcy-slim-auth",

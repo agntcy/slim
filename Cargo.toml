@@ -41,7 +41,7 @@ resolver = "2"
 
 [workspace.dependencies]
 # Local dependencies
-agntcy-slim = { path = "crates/slim", version = "3.5.2" }
+agntcy-slim = { path = "crates/slim", version = "3.6.0" }
 agntcy-slim-auth = { path = "crates/auth", version = "0.19.1" }
 agntcy-slim-bindings = { path = "crates/slim-bindings", version = "3.5.2" }
 agntcy-slim-channel-manager = { path = "crates/channel-manager", version = "3.5.2" }
@@ -57,7 +57,7 @@ agntcy-slim-session = { path = "crates/session", version = "0.8.2" }
 agntcy-slim-signal = { path = "crates/signal", version = "0.1.43" }
 agntcy-slim-testing = { path = "crates/testing" }
 agntcy-slim-tracing = { path = "crates/tracing", version = "0.5.1" }
-agntcy-slim-version = { path = "crates/version", version = "3.5.2" }
+agntcy-slim-version = { path = "crates/version", version = "3.6.0" }
 anyhow = "1.0.103"
 
 arc-swap = "1.9.1"
