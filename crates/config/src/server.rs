@@ -197,7 +197,7 @@ impl Default for ServerConfig {
             tls_setting: TLSSetting::default(),
             http2_only: default_http2_only(),
             max_frame_size: Some(4),
-            max_message_size: crate::DEFAULT_MAX_MESSAGE_SIZE_MIB,
+            max_message_size: crate::default_max_message_size(),
             max_concurrent_streams: Some(100),
             max_header_list_size: None,
             read_buffer_size: Some(1024 * 1024),

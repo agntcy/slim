@@ -309,7 +309,7 @@ impl Default for ClientConfig {
             proxy: ProxyConfig::default(),
             connect_timeout: default_connect_timeout(),
             request_timeout: default_request_timeout(),
-            max_message_size: crate::DEFAULT_MAX_MESSAGE_SIZE_MIB,
+            max_message_size: crate::default_max_message_size(),
             buffer_size: None,
             headers: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
