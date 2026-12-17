@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/agntcy/slim/compare/slim-session-v0.8.2...slim-session-v0.9.0) - 2026-12-17
+
+### Added
+
+- *(session)* renew the credential in a member's leaf before it expires ([#2515](https://github.com/agntcy/slim/pull/2515))
+
+### Fixed
+
+- *(session)* drop join requests when slots are full ([#2440](https://github.com/agntcy/slim/pull/2440))
+- *(session)* replay-check control messages by type and id ([#2513](https://github.com/agntcy/slim/pull/2513))
+- *(session)* bind a rejoin request to its sender ([#2512](https://github.com/agntcy/slim/pull/2512))
+- *(session)* [**breaking**] tell the application when a message cannot be decrypted ([#2508](https://github.com/agntcy/slim/pull/2508))
+
+### Other
+
+- *(deps)* lock file maintenance ([#2492](https://github.com/agntcy/slim/pull/2492))
+- bump Rust toolchain to 1.100.1 ([#2501](https://github.com/agntcy/slim/pull/2501))
+
 ## [0.8.2](https://github.com/agntcy/slim/compare/slim-session-v0.8.1...slim-session-v0.8.2) - 2026-11-26
 
 ### Other
