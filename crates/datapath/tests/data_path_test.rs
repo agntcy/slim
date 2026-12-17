@@ -366,6 +366,86 @@ mod tests {
         Ok(())
     }
 
+    /// A session message sent over a real gRPC link whose peer accepts a smaller
+    /// message size than the sender: the limit is learned during link
+    /// negotiation, so the failure is reported to the local app with the session
+    /// context instead of being lost on the wire.
+    #[tokio::test]
+    async fn test_message_over_peer_limit_is_reported_to_the_local_app() {
+        use slim_datapath::api::{ProtoSessionMessageType, ProtoSessionType};
+        use slim_datapath::errors::ErrorPayload;
+
+        const MIB: usize = 1024 * 1024;
+
+        // Server accepts at most 1 MiB, the client side keeps the 4 MiB default.
+        let port = reserve_local_port();
+        let mut server_conf = ServerConfig::with_endpoint(&format!("127.0.0.1:{port}"))
+            .with_max_message_size(slim_config::ByteSize::mib(1));
+        server_conf.tls_setting.insecure = true;
+        let server = MessageProcessor::new();
+        let server_token = server.run_server(&server_conf).await.unwrap();
+        wait_for_server_ready(&format!("127.0.0.1:{port}"), 40).await;
+
+        let client = MessageProcessor::new();
+        let mut client_conf = ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}"));
+        client_conf.tls_setting.insecure = true;
+        let (_handle, conn_index) = client
+            .connect(
+                client_conf,
+                None,
+                Some(SocketAddr::from(([127, 0, 0, 1], port))),
+            )
+            .await
+            .expect("error creating channel");
+
+        // The local app of the client node.
+        let (_app_conn, app_tx, mut app_rx) = client.register_local_connection(false).unwrap();
+
+        let session_msg = |payload_len: usize| {
+            Message::builder()
+                .source(Name::from_strings(["org", "ns", "app"]).with_id(1))
+                .destination(Name::from_strings(["org", "ns", "dst"]))
+                .forward_to(conn_index)
+                .session_type(ProtoSessionType::PointToPoint)
+                .session_message_type(ProtoSessionMessageType::Msg)
+                .session_id(42)
+                .message_id(7)
+                .application_payload("text/plain", vec![0u8; payload_len])
+                .build_publish()
+                .unwrap()
+        };
+
+        // 2 MiB: below the local limit but above the peer one.
+        app_tx.send(Ok(session_msg(2 * MIB))).await.unwrap();
+
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), app_rx.recv())
+            .await
+            .expect("the app was not notified")
+            .expect("app channel closed")
+            .expect_err("expected an error for the oversized message");
+        let payload = ErrorPayload::from_json_str(status.message()).expect("error payload");
+        assert!(payload.error.contains("too large"), "{}", payload.error);
+        let ctx = payload.session_context.expect("session context");
+        assert_eq!(ctx.session_id, 42);
+        assert_eq!(ctx.message_id, 7);
+
+        // The link is still up and a message within the limit goes through.
+        app_tx.send(Ok(session_msg(1024))).await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), app_rx.recv())
+                .await
+                .is_err(),
+            "no error expected for a message within the limit"
+        );
+        client
+            .send_msg(session_msg(1024), conn_index)
+            .await
+            .unwrap();
+
+        let _ = client.disconnect(conn_index);
+        server_token.cancel();
+    }
+
     fn make_message(org: &str, ns: &str, name: &str) -> Message {
         let source = Name::from_strings([org, ns, name]).with_id(0);
         let name = Name::from_strings([org, ns, name]).with_id(1);
