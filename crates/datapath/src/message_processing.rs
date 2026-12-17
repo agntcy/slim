@@ -2444,6 +2444,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn negotiation_caps_peer_limit_to_the_maximum_allowed() {
+        // The peer advertises more than the maximum the config crate allows,
+        // and the local limit is also above it (set without validation).
+        let max = slim_config::MAX_ALLOWED_MESSAGE_SIZE.as_u64() as usize;
+        let (conn, _) = negotiate_as_server(Some(u64::MAX), usize::MAX).await;
+        assert_eq!(conn.max_message_size(), max);
+    }
+
+    #[tokio::test]
     async fn negotiation_assumes_default_limit_for_legacy_peer() {
         // A legacy peer does not send the field: assume the 4 MiB tonic default.
         let (conn, _) = negotiate_as_server(None, 16 * 1024 * 1024).await;
