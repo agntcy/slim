@@ -10,9 +10,9 @@ use display_error_chain::ErrorChainExt;
 use parking_lot::{Mutex as SyncMutex, RwLock as SyncRwLock};
 use rand::RngExt;
 
-use tokio::sync::Semaphore;
 use tokio::sync::mpsc::Sender;
-use tracing::{Instrument, debug, error, warn};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tracing::{Instrument, debug, error, info, warn};
 
 use slim_auth::identity_binding::IdentityBinding;
 #[cfg(not(target_arch = "wasm32"))]
@@ -139,9 +139,15 @@ where
     /// Canonical PQC policy for MLS in every session created by this layer.
     enforce_pqc: bool,
 
-    /// Bounds concurrent identity verifications for messages without a session.
-    /// Caps the blast radius of an unknown-session flood with slow verifications.
-    pre_session_verify_slots: Arc<Semaphore>,
+    /// Bounds concurrent identity verifications of DiscoveryRequests without a
+    /// session. Caps the blast radius of an unknown-session flood with slow
+    /// verifications.
+    discovery_verify_slots: Arc<Semaphore>,
+
+    /// Bounds concurrent session builds for JoinRequests without a session. Kept
+    /// apart from the discovery slots, so a flood of one cannot starve the other,
+    /// and smaller, since a build (MLS key generation) costs more.
+    join_build_slots: Arc<Semaphore>,
 
     /// Encrypted session-record store, opened once at construction and shared
     /// (cloned) into every persistent session; also used by `restore_sessions`.
@@ -186,7 +192,8 @@ where
     P: TokenProvider + Send + Sync + Clone + 'static,
     V: Verifier + Send + Sync + Clone + 'static,
 {
-    const PRE_SESSION_VERIFY_SLOTS: usize = 128;
+    const DISCOVERY_VERIFY_SLOTS: usize = 128;
+    const JOIN_BUILD_SLOTS: usize = 32;
 
     /// Create a new SessionLayer
     #[allow(clippy::too_many_arguments)]
@@ -295,7 +302,8 @@ where
             subscription_manager,
             service_id,
             enforce_pqc,
-            pre_session_verify_slots: Arc::new(Semaphore::new(Self::PRE_SESSION_VERIFY_SLOTS)),
+            discovery_verify_slots: Arc::new(Semaphore::new(Self::DISCOVERY_VERIFY_SLOTS)),
+            join_build_slots: Arc::new(Semaphore::new(Self::JOIN_BUILD_SLOTS)),
             kv_store,
             group_storage,
         };
@@ -1042,18 +1050,49 @@ where
         }
     }
 
+    /// Takes a slot without waiting, so a flood of messages from unverified senders
+    /// cannot queue tasks. `None` means the message is to be dropped; the drop is
+    /// counted.
+    fn try_take_pre_session_slot(
+        slots: &Arc<Semaphore>,
+        id: u32,
+        msg_type: ProtoSessionMessageType,
+    ) -> Option<OwnedSemaphorePermit> {
+        match slots.clone().try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(error) => {
+                let msg_type = msg_type.as_str_name();
+                debug!(%id, %error, %msg_type, "dropping pre-session message: no slot available");
+                info!(
+                    telemetry = true,
+                    monotonic_counter.num_dropped_pre_session_messages = 1,
+                    msg_type
+                );
+                None
+            }
+        }
+    }
+
+    /// Verifies the sender and replies on its own task. A full slot pool drops the
+    /// request before spawning; the moderator retransmits it up to `max_retries`
+    /// times.
     fn handle_discovery_request(
         self: &Arc<Self>,
         message: Message,
         id: u32,
         session_type: ProtoSessionType,
     ) -> Result<(), SessionError> {
+        let Some(permit) = Self::try_take_pre_session_slot(
+            &self.discovery_verify_slots,
+            id,
+            ProtoSessionMessageType::DiscoveryRequest,
+        ) else {
+            return Ok(());
+        };
+
         let layer = self.clone();
         tokio::spawn(async move {
-            let _permit = match layer.pre_session_verify_slots.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => return,
-            };
+            let _permit = permit;
 
             // For Discovery messages header validation is always turned on because at this
             // point there is no Session to collect the MlsSettings from.
@@ -1140,10 +1179,10 @@ where
     /// Builds the session on its own task, so the receive loop is not held while its
     /// MLS state is created (key generation and a foreign provider's callbacks, on
     /// first use). The id is reserved for the duration, so a repeated JoinRequest
-    /// meanwhile is dropped, and the number of concurrent builds is bounded by the
-    /// same slots as pre-session verification, since the sender is not yet verified.
-    /// A full slot pool drops the request before spawning, rather than queuing
-    /// an unverified message; the moderator can retransmit it.
+    /// meanwhile is dropped, and the number of concurrent builds is bounded, since
+    /// the sender is not yet verified. A full slot pool drops the request before
+    /// spawning, rather than queuing an unverified message; the moderator
+    /// retransmits it up to `max_retries` times.
     fn handle_join_request(
         self: &Arc<Self>,
         message: Message,
@@ -1154,12 +1193,12 @@ where
         // receive loop, so it is checked before a slot is taken.
         let local_name = self.get_local_name_for_session(message.get_slim_header().get_dst())?;
 
-        let permit = match self.pre_session_verify_slots.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(error) => {
-                debug!(%id, %error, "dropping join request: no pre-session slot available");
-                return Ok(());
-            }
+        let Some(permit) = Self::try_take_pre_session_slot(
+            &self.join_build_slots,
+            id,
+            ProtoSessionMessageType::JoinRequest,
+        ) else {
+            return Ok(());
         };
 
         let layer = self.clone();
@@ -2164,25 +2203,8 @@ mod tests {
     #[tokio::test]
     async fn test_join_request_does_not_queue_without_a_pre_session_slot() {
         let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
-        let local_name = make_name(&["local", "app", "v1"]);
-        session_layer.add_app_name(local_name.clone(), 0);
-
-        let available = session_layer.pre_session_verify_slots.available_permits();
-        let _all_permits = session_layer
-            .pre_session_verify_slots
-            .clone()
-            .try_acquire_many_owned(u32::try_from(available).unwrap())
-            .unwrap();
-        let message = Message::builder()
-            .source(make_name(&["remote", "app", "v1"]))
-            .destination(local_name.with_id(session_layer.app_id()))
-            .session_type(ProtoSessionType::PointToPoint)
-            .session_message_type(ProtoSessionMessageType::JoinRequest)
-            .session_id(42)
-            .message_id(1)
-            .application_payload("", vec![])
-            .build_publish()
-            .unwrap();
+        let message = pre_session_request(&session_layer, ProtoSessionMessageType::JoinRequest);
+        let _all = take_all(&session_layer.join_build_slots);
 
         let owners_before = Arc::strong_count(&session_layer);
         session_layer
@@ -2192,6 +2214,64 @@ mod tests {
             Arc::strong_count(&session_layer),
             owners_before,
             "a saturated join request must not retain a task and its message"
+        );
+    }
+
+    fn pre_session_request(
+        session_layer: &TestSessionLayer,
+        msg_type: ProtoSessionMessageType,
+    ) -> Message {
+        let local_name = make_name(&["local", "app", "v1"]);
+        session_layer.add_app_name(local_name.clone(), 0);
+        Message::builder()
+            .source(make_name(&["remote", "app", "v1"]))
+            .destination(local_name.with_id(session_layer.app_id()))
+            .session_type(ProtoSessionType::PointToPoint)
+            .session_message_type(msg_type)
+            .session_id(42)
+            .message_id(1)
+            .application_payload("", vec![])
+            .build_publish()
+            .unwrap()
+    }
+
+    fn take_all(slots: &Arc<Semaphore>) -> OwnedSemaphorePermit {
+        let available = u32::try_from(slots.available_permits()).unwrap();
+        slots.clone().try_acquire_many_owned(available).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_discovery_request_does_not_queue_without_a_slot() {
+        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+        let message =
+            pre_session_request(&session_layer, ProtoSessionMessageType::DiscoveryRequest);
+        let _all = take_all(&session_layer.discovery_verify_slots);
+
+        let owners_before = Arc::strong_count(&session_layer);
+        session_layer
+            .handle_discovery_request(message, 42, ProtoSessionType::PointToPoint)
+            .unwrap();
+        assert_eq!(
+            Arc::strong_count(&session_layer),
+            owners_before,
+            "a saturated discovery request must not retain a task and its message"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_full_discovery_slots_do_not_block_join_requests() {
+        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+        let message = pre_session_request(&session_layer, ProtoSessionMessageType::JoinRequest);
+        let _all = take_all(&session_layer.discovery_verify_slots);
+
+        // The test runtime is single-threaded: the spawned build has not run yet
+        // and still holds its slot.
+        session_layer
+            .handle_join_request(message, 42, ProtoSessionType::PointToPoint)
+            .unwrap();
+        assert_eq!(
+            session_layer.join_build_slots.available_permits(),
+            SessionLayer::<MockTokenProvider, MockVerifier>::JOIN_BUILD_SLOTS - 1
         );
     }
 
