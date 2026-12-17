@@ -10,9 +10,9 @@ use display_error_chain::ErrorChainExt;
 use parking_lot::{Mutex as SyncMutex, RwLock as SyncRwLock};
 use rand::RngExt;
 
-use tokio::sync::Semaphore;
 use tokio::sync::mpsc::Sender;
-use tracing::{Instrument, debug, error, warn};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tracing::{Instrument, debug, error, info, warn};
 
 use slim_auth::identity_binding::IdentityBinding;
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,7 +30,7 @@ use crate::name_id;
 use crate::notification::Notification;
 use crate::peer_identity::PeerIdentity;
 use crate::session_config::SessionConfig;
-use crate::session_controller::SessionController;
+use crate::session_controller::{SessionController, VerifiedControl};
 use crate::subscription_manager::SubscriptionManager;
 use slim_persistence::{PersistenceConfig, SlimGroupStateStorage, SlimKvStore};
 // Durable persistence is native-only; on wasm32 there is no restorable store.
@@ -139,9 +139,19 @@ where
     /// Canonical PQC policy for MLS in every session created by this layer.
     enforce_pqc: bool,
 
-    /// Bounds concurrent identity verifications for messages without a session.
-    /// Caps the blast radius of an unknown-session flood with slow verifications.
-    pre_session_verify_slots: Arc<Semaphore>,
+    /// How strictly a sender's name is held to its verified identity, for the
+    /// requests the layer checks before a session exists.
+    identity_binding: IdentityBinding,
+
+    /// Bounds concurrent identity verifications of DiscoveryRequests without a
+    /// session. Caps the blast radius of an unknown-session flood with slow
+    /// verifications.
+    discovery_verify_slots: Arc<Semaphore>,
+
+    /// Bounds concurrent session builds for JoinRequests without a session. Kept
+    /// apart from the discovery slots, so a flood of one cannot starve the other,
+    /// and smaller, since a build (MLS key generation) costs more.
+    join_build_slots: Arc<Semaphore>,
 
     /// Encrypted session-record store, opened once at construction and shared
     /// (cloned) into every persistent session; also used by `restore_sessions`.
@@ -186,7 +196,8 @@ where
     P: TokenProvider + Send + Sync + Clone + 'static,
     V: Verifier + Send + Sync + Clone + 'static,
 {
-    const PRE_SESSION_VERIFY_SLOTS: usize = 128;
+    const DISCOVERY_VERIFY_SLOTS: usize = 128;
+    const JOIN_BUILD_SLOTS: usize = 32;
 
     /// Create a new SessionLayer
     #[allow(clippy::too_many_arguments)]
@@ -295,7 +306,9 @@ where
             subscription_manager,
             service_id,
             enforce_pqc,
-            pre_session_verify_slots: Arc::new(Semaphore::new(Self::PRE_SESSION_VERIFY_SLOTS)),
+            identity_binding: IdentityBinding::from_env(),
+            discovery_verify_slots: Arc::new(Semaphore::new(Self::DISCOVERY_VERIFY_SLOTS)),
+            join_build_slots: Arc::new(Semaphore::new(Self::JOIN_BUILD_SLOTS)),
             kv_store,
             group_storage,
         };
@@ -619,25 +632,47 @@ where
     ) -> Result<SessionContext, SessionError> {
         // Pick the id and reserve it, so that nothing else builds a session with it
         // until this one is in the pool (or has failed).
-        let (session_id, _reservation) = match id {
+        let reservation = match id {
             Some(id) => {
                 // make sure provided id is in range
                 if !SESSION_RANGE.contains(&id) {
                     return Err(SessionError::InvalidSessionId(id));
                 }
-                let reservation = self
-                    .reserve_id(id)
-                    .ok_or(SessionError::SessionIdAlreadyUsed(id))?;
-                (id, reservation)
+                self.reserve_id(id)
+                    .ok_or(SessionError::SessionIdAlreadyUsed(id))?
             }
             None => loop {
                 // generate a new session ID in the SESSION_RANGE
                 let candidate = rand::rng().random_range(SESSION_RANGE);
                 if let Some(reservation) = self.reserve_id(candidate) {
-                    break (candidate, reservation);
+                    break reservation;
                 }
             },
         };
+
+        self.build_session(
+            session_config,
+            local_name,
+            destination,
+            control,
+            reservation,
+        )
+        .await
+    }
+
+    /// Builds a session under the reservation of its id and adds it to the pool.
+    /// The reservation is released once the session is in the pool, or the build
+    /// has failed.
+    async fn build_session(
+        &self,
+        session_config: SessionConfig,
+        local_name: ProtoName,
+        destination: ProtoName,
+        control: ProtoName,
+        reservation: IdReservation,
+    ) -> Result<SessionContext, SessionError> {
+        let session_id = reservation.id;
+        let _reservation = reservation;
 
         // Create app channel for this session
         let (app_tx, app_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1024,8 +1059,8 @@ where
         }
 
         // Slow path: no session yet. JoinRequest builds the session off-task (its
-        // MLS setup must not stall this loop); the identity is verified by the new
-        // controller's processing loop (single verify, no replay collision).
+        // MLS setup must not stall this loop), once its sender is verified there;
+        // the new controller verifies it again and owns replay protection.
         // Stateless DiscoveryRequest is verified off-task before replying.
         // Everything else is dropped.
         match session_message_type {
@@ -1042,18 +1077,55 @@ where
         }
     }
 
+    /// Counts a message dropped before its session exists, by type and reason.
+    fn count_dropped_pre_session_message(msg_type: ProtoSessionMessageType, reason: &'static str) {
+        info!(
+            telemetry = true,
+            monotonic_counter.num_dropped_pre_session_messages = 1,
+            msg_type = msg_type.as_str_name(),
+            reason
+        );
+    }
+
+    /// Takes a slot without waiting, so a flood of messages from unverified senders
+    /// cannot queue tasks. `None` means the message is to be dropped; the drop is
+    /// counted.
+    fn try_take_pre_session_slot(
+        slots: &Arc<Semaphore>,
+        id: u32,
+        msg_type: ProtoSessionMessageType,
+    ) -> Option<OwnedSemaphorePermit> {
+        match slots.clone().try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(error) => {
+                let name = msg_type.as_str_name();
+                debug!(%id, %error, msg_type = %name, "dropping pre-session message: no slot available");
+                Self::count_dropped_pre_session_message(msg_type, "no_slot");
+                None
+            }
+        }
+    }
+
+    /// Verifies the sender and replies on its own task. A full slot pool drops the
+    /// request before spawning; the moderator retransmits it up to `max_retries`
+    /// times.
     fn handle_discovery_request(
         self: &Arc<Self>,
         message: Message,
         id: u32,
         session_type: ProtoSessionType,
     ) -> Result<(), SessionError> {
+        let Some(permit) = Self::try_take_pre_session_slot(
+            &self.discovery_verify_slots,
+            id,
+            ProtoSessionMessageType::DiscoveryRequest,
+        ) else {
+            return Ok(());
+        };
+
         let layer = self.clone();
         tokio::spawn(async move {
-            let _permit = match layer.pre_session_verify_slots.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => return,
-            };
+            let _permit = permit;
 
             // For Discovery messages header validation is always turned on because at this
             // point there is no Session to collect the MlsSettings from.
@@ -1066,11 +1138,14 @@ where
             {
                 Ok(claims) => claims,
                 Err(e) => {
-                    let err = e.chain();
-                    error!(
-                        error = %err,
-                        msg_type = %ProtoSessionMessageType::DiscoveryRequest.as_str_name(),
-                        "dropping pre-session message: identity verification failed",
+                    debug!(
+                        %id,
+                        error = %e.chain(),
+                        "dropping discovery request: identity verification failed",
+                    );
+                    Self::count_dropped_pre_session_message(
+                        ProtoSessionMessageType::DiscoveryRequest,
+                        "verification_failed",
                     );
                     return;
                 }
@@ -1078,7 +1153,7 @@ where
 
             // The inviter's name id must be the one its identity derives, and
             // its payload signed.
-            let mode = IdentityBinding::from_env();
+            let mode = layer.identity_binding;
             if let Some(verified) = &claims
                 && let Some(identity) = PeerIdentity::from_claims(&verified.claims)
             {
@@ -1091,6 +1166,10 @@ where
                         Some(sub),
                     )
                 {
+                    Self::count_dropped_pre_session_message(
+                        ProtoSessionMessageType::DiscoveryRequest,
+                        "identity_binding",
+                    );
                     return;
                 }
                 if !verified.payload_signed
@@ -1101,6 +1180,10 @@ where
                         Some(sub),
                     )
                 {
+                    Self::count_dropped_pre_session_message(
+                        ProtoSessionMessageType::DiscoveryRequest,
+                        "identity_binding",
+                    );
                     return;
                 }
             }
@@ -1139,11 +1222,13 @@ where
 
     /// Builds the session on its own task, so the receive loop is not held while its
     /// MLS state is created (key generation and a foreign provider's callbacks, on
-    /// first use). The id is reserved for the duration, so a repeated JoinRequest
-    /// meanwhile is dropped, and the number of concurrent builds is bounded by the
-    /// same slots as pre-session verification, since the sender is not yet verified.
-    /// A full slot pool drops the request before spawning, rather than queuing
-    /// an unverified message; the moderator can retransmit it.
+    /// first use). The sender is verified on that task before the build. The checks
+    /// that cost nothing come first: the id must be in range and not taken, and it
+    /// is reserved from then on, so a repeated JoinRequest meanwhile is dropped. The
+    /// number of concurrent verifications and builds is bounded by the join build
+    /// slots. A full slot pool drops the request before spawning, rather than
+    /// queuing an unverified message; the moderator retransmits it up to
+    /// `max_retries` times.
     fn handle_join_request(
         self: &Arc<Self>,
         message: Message,
@@ -1154,28 +1239,33 @@ where
         // receive loop, so it is checked before a slot is taken.
         let local_name = self.get_local_name_for_session(message.get_slim_header().get_dst())?;
 
-        let permit = match self.pre_session_verify_slots.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(error) => {
-                debug!(%id, %error, "dropping join request: no pre-session slot available");
-                return Ok(());
-            }
+        if !SESSION_RANGE.contains(&id) {
+            debug!(%id, "dropping join request: session id out of range");
+            return Ok(());
+        }
+        // A JoinRequest repeated while its session is being built.
+        let Some(reservation) = self.reserve_id(id) else {
+            debug!(%id, "join request for a session that already exists");
+            return Ok(());
+        };
+
+        let Some(permit) = Self::try_take_pre_session_slot(
+            &self.join_build_slots,
+            id,
+            ProtoSessionMessageType::JoinRequest,
+        ) else {
+            return Ok(());
         };
 
         let layer = self.clone();
         tokio::spawn(
             async move {
                 let _permit = permit;
-                match layer
-                    .process_join_request(message, id, session_type, local_name)
+                if let Err(e) = layer
+                    .process_join_request(message, id, session_type, local_name, reservation)
                     .await
                 {
-                    // A JoinRequest repeated while its session is being built.
-                    Err(SessionError::SessionIdAlreadyUsed(_)) => {
-                        debug!(%id, "join request for a session that already exists")
-                    }
-                    Err(e) => error!(%id, error = %e.chain(), "error handling join request"),
-                    Ok(()) => {}
+                    error!(%id, error = %e.chain(), "error handling join request");
                 }
             }
             .instrument(tracing::Span::current()),
@@ -1184,15 +1274,94 @@ where
         Ok(())
     }
 
+    /// Whether a JoinRequest, whose sender verified as `verified`, is to be dropped
+    /// for a name its identity does not bind, before a session is built for it.
+    /// These are the controller's own checks, run only when enforced: in `warn`
+    /// the controller reports a mismatch and accepts the request, so reporting it
+    /// here too would log it twice. `channel` is the channel and control names of
+    /// a multicast session.
+    fn violates_identity_binding(
+        &self,
+        message: &Message,
+        verified: Option<&VerifiedControl>,
+        channel: Option<(&ProtoName, &ProtoName)>,
+    ) -> bool {
+        let mode = self.identity_binding;
+        let Some(verified) = verified.filter(|_| mode == IdentityBinding::Enforce) else {
+            return false;
+        };
+        let identity = PeerIdentity::from_claims(&verified.claims);
+        let sub = identity.as_ref().map(PeerIdentity::subject);
+
+        let violated = (!verified.payload_signed
+            && binding_mismatch(
+                mode,
+                "control message whose payload isn't signed",
+                message,
+                sub,
+            ))
+            || sub.is_some_and(|sub| {
+                (message.get_source().id() != name_id::app_id(sub)
+                    && binding_mismatch(
+                        mode,
+                        "control message from a name id its verified identity doesn't derive",
+                        message,
+                        Some(sub),
+                    )) || channel.is_some_and(|(channel, control)| {
+                    !name_id::is_channel_of(sub, channel, control)
+                        && binding_mismatch(
+                            mode,
+                            "invite to a channel its moderator's verified identity doesn't derive",
+                            message,
+                            Some(sub),
+                        )
+                })
+            });
+        if violated {
+            Self::count_dropped_pre_session_message(
+                ProtoSessionMessageType::JoinRequest,
+                "identity_binding",
+            );
+        }
+        violated
+    }
+
     async fn process_join_request(
         &self,
         message: Message,
         id: u32,
         session_type: ProtoSessionType,
         local_name: ProtoName,
+        reservation: IdReservation,
     ) -> Result<(), SessionError> {
+        // The new controller always verifies the JoinRequest and drops it when the
+        // check fails, so a sender that cannot pass it would only make the layer
+        // build a session (MLS state, key generation) that then sits in the pool.
+        // Verify first. The controller verifies again, against signing keys the
+        // verifier has cached, and owns replay protection.
+        let verified = match crate::session_controller::verify_identity(
+            &message,
+            &self.identity_verifier,
+            true,
+        )
+        .await
+        {
+            Ok(verified) => verified,
+            Err(e) => {
+                debug!(%id, error = %e.chain(), "dropping join request: identity verification failed");
+                Self::count_dropped_pre_session_message(
+                    ProtoSessionMessageType::JoinRequest,
+                    "verification_failed",
+                );
+                return Ok(());
+            }
+        };
+
         let new_session = match session_type {
             ProtoSessionType::PointToPoint => {
+                if self.violates_identity_binding(&message, verified.as_ref(), None) {
+                    return Ok(());
+                }
                 let conf = crate::SessionConfig::from_join_request(
                     ProtoSessionType::PointToPoint,
                     message.extract_command_payload()?,
@@ -1200,7 +1369,7 @@ where
                     false,
                 )?;
                 let dest = message.get_source();
-                self.create_session_internal(conf, local_name, dest.clone(), dest, Some(id))
+                self.build_session(conf, local_name, dest.clone(), dest, reservation)
                     .await?
             }
             ProtoSessionType::Multicast => {
@@ -1213,13 +1382,20 @@ where
                     .control
                     .clone()
                     .ok_or(SessionError::MissingChannelName)?;
+                if self.violates_identity_binding(
+                    &message,
+                    verified.as_ref(),
+                    Some((&channel, &control)),
+                ) {
+                    return Ok(());
+                }
                 let conf = crate::SessionConfig::from_join_request(
                     ProtoSessionType::Multicast,
                     message.extract_command_payload()?,
                     message.get_metadata_map(),
                     false,
                 )?;
-                self.create_session_internal(conf, local_name, channel, control, Some(id))
+                self.build_session(conf, local_name, channel, control, reservation)
                     .await?
             }
             _ => {
@@ -2164,25 +2340,8 @@ mod tests {
     #[tokio::test]
     async fn test_join_request_does_not_queue_without_a_pre_session_slot() {
         let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
-        let local_name = make_name(&["local", "app", "v1"]);
-        session_layer.add_app_name(local_name.clone(), 0);
-
-        let available = session_layer.pre_session_verify_slots.available_permits();
-        let _all_permits = session_layer
-            .pre_session_verify_slots
-            .clone()
-            .try_acquire_many_owned(u32::try_from(available).unwrap())
-            .unwrap();
-        let message = Message::builder()
-            .source(make_name(&["remote", "app", "v1"]))
-            .destination(local_name.with_id(session_layer.app_id()))
-            .session_type(ProtoSessionType::PointToPoint)
-            .session_message_type(ProtoSessionMessageType::JoinRequest)
-            .session_id(42)
-            .message_id(1)
-            .application_payload("", vec![])
-            .build_publish()
-            .unwrap();
+        let message = pre_session_request(&session_layer, ProtoSessionMessageType::JoinRequest);
+        let _all = take_all(&session_layer.join_build_slots);
 
         let owners_before = Arc::strong_count(&session_layer);
         session_layer
@@ -2192,6 +2351,64 @@ mod tests {
             Arc::strong_count(&session_layer),
             owners_before,
             "a saturated join request must not retain a task and its message"
+        );
+    }
+
+    fn pre_session_request(
+        session_layer: &TestSessionLayer,
+        msg_type: ProtoSessionMessageType,
+    ) -> Message {
+        let local_name = make_name(&["local", "app", "v1"]);
+        session_layer.add_app_name(local_name.clone(), 0);
+        Message::builder()
+            .source(make_name(&["remote", "app", "v1"]))
+            .destination(local_name.with_id(session_layer.app_id()))
+            .session_type(ProtoSessionType::PointToPoint)
+            .session_message_type(msg_type)
+            .session_id(42)
+            .message_id(1)
+            .application_payload("", vec![])
+            .build_publish()
+            .unwrap()
+    }
+
+    fn take_all(slots: &Arc<Semaphore>) -> OwnedSemaphorePermit {
+        let available = u32::try_from(slots.available_permits()).unwrap();
+        slots.clone().try_acquire_many_owned(available).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_discovery_request_does_not_queue_without_a_slot() {
+        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+        let message =
+            pre_session_request(&session_layer, ProtoSessionMessageType::DiscoveryRequest);
+        let _all = take_all(&session_layer.discovery_verify_slots);
+
+        let owners_before = Arc::strong_count(&session_layer);
+        session_layer
+            .handle_discovery_request(message, 42, ProtoSessionType::PointToPoint)
+            .unwrap();
+        assert_eq!(
+            Arc::strong_count(&session_layer),
+            owners_before,
+            "a saturated discovery request must not retain a task and its message"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_full_discovery_slots_do_not_block_join_requests() {
+        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+        let message = pre_session_request(&session_layer, ProtoSessionMessageType::JoinRequest);
+        let _all = take_all(&session_layer.discovery_verify_slots);
+
+        // The test runtime is single-threaded: the spawned build has not run yet
+        // and still holds its slot.
+        session_layer
+            .handle_join_request(message, 42, ProtoSessionType::PointToPoint)
+            .unwrap();
+        assert_eq!(
+            session_layer.join_build_slots.available_permits(),
+            SessionLayer::<MockTokenProvider, MockVerifier>::JOIN_BUILD_SLOTS - 1
         );
     }
 
@@ -2268,23 +2485,71 @@ mod tests {
         );
     }
 
-    // Regression test for: multicast join fails in default unreliable mode.
-    // timer_settings=None is valid (means fire-and-forget); the subscriber must
-    // not reject it with "missing payload: timer options".
-    #[tokio::test]
-    async fn test_multicast_join_request_unreliable_mode_is_accepted() {
-        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+    const JOIN_TEST_SECRET: &str = "abcdefghijklmnopqrstuvwxyz012345";
 
+    type SecretSessionLayer = Arc<SessionLayer<SharedSecret, SharedSecret>>;
+
+    /// A layer that verifies with a shared secret, unlike the mocks, which accept
+    /// any identity.
+    fn setup_secret_session_layer() -> (SecretSessionLayer, SlimReceiver, AppReceiver) {
+        setup_secret_session_layer_with(IdentityBinding::Warn)
+    }
+
+    fn setup_secret_session_layer_with(
+        identity_binding: IdentityBinding,
+    ) -> (SecretSessionLayer, SlimReceiver, AppReceiver) {
+        let (tx_slim, rx_slim) = mpsc::channel(16);
+        let (tx_app, rx_app) = mpsc::channel(16);
+        let mut session_layer = SessionLayer::new(
+            make_name(&["test", "app", "v1"]),
+            SharedSecret::new("local", JOIN_TEST_SECRET).unwrap(),
+            SharedSecret::new("local", JOIN_TEST_SECRET).unwrap(),
+            12345u64,
+            tx_slim,
+            tx_app,
+            Direction::Bidirectional,
+            "test-service".to_string(),
+            false,
+        );
+        session_layer.identity_binding = identity_binding;
+        (Arc::new(session_layer), rx_slim, rx_app)
+    }
+
+    /// Waits for the join task to finish: it gives its slot back.
+    async fn wait_for_join_task(session_layer: &SecretSessionLayer) {
+        let slots = &session_layer.join_build_slots;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while slots.available_permits()
+                < SessionLayer::<SharedSecret, SharedSecret>::JOIN_BUILD_SLOTS
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the join task must finish");
+    }
+
+    fn multicast_join_request(session_layer: &SecretSessionLayer) -> Message {
+        multicast_join_request_from(session_layer, 1, 10, 11)
+    }
+
+    /// A join request from a source with the given name id, to a channel with the
+    /// given data and control ids.
+    fn multicast_join_request_from(
+        session_layer: &SecretSessionLayer,
+        source_id: u128,
+        channel_id: u128,
+        control_id: u128,
+    ) -> Message {
         let local_name = make_name(&["local", "app", "v1"]);
         session_layer.add_app_name(local_name.clone(), 0);
 
-        let source = make_name(&["remote", "app", "v1"]).with_id(1);
         // channel and control must share the same name prefix but have distinct non-null IDs
-        let channel = make_name(&["ch", "data", "v1"]).with_id(10);
-        let control = make_name(&["ch", "data", "v1"]).with_id(11);
+        let channel = make_name(&["ch", "data", "v1"]).with_id(channel_id);
+        let control = make_name(&["ch", "data", "v1"]).with_id(control_id);
 
-        let message = Message::builder()
-            .source(source)
+        Message::builder()
+            .source(make_name(&["remote", "app", "v1"]).with_id(source_id))
             .destination(local_name.with_id(session_layer.app_id()))
             .identity("")
             .forward_to(0)
@@ -2305,7 +2570,27 @@ mod tests {
                     .as_content(),
             )
             .build_publish()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn sign_as(message: &mut Message, auth: &SharedSecret) {
+        message
+            .get_slim_header_mut()
+            .set_identity(auth.get_token().unwrap());
+        crate::session_controller::sign_outbound_control_message(message, auth).unwrap();
+    }
+
+    // Regression test for: multicast join fails in default unreliable mode.
+    // timer_settings=None is valid (means fire-and-forget); the subscriber must
+    // not reject it with "missing payload: timer options".
+    #[tokio::test]
+    async fn test_multicast_join_request_unreliable_mode_is_accepted() {
+        let (session_layer, _rx_slim, _rx_app) = setup_secret_session_layer();
+        let mut message = multicast_join_request(&session_layer);
+        sign_as(
+            &mut message,
+            &SharedSecret::new("remote", JOIN_TEST_SECRET).unwrap(),
+        );
 
         let result = session_layer.handle_message_from_slim(message).await;
         assert!(
@@ -2322,5 +2607,150 @@ mod tests {
         .await
         .expect("the session must be built");
         assert_eq!(session_layer.pool_size(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_unverified_join_request_builds_no_session() {
+        enum Sender {
+            Anonymous,
+            OtherSecret,
+            TokenWithoutSignature,
+        }
+        let remote = SharedSecret::new("remote", JOIN_TEST_SECRET).unwrap();
+        let other_secret = SharedSecret::new("remote", "zyxwvutsrqponmlkjihgfedcba543210").unwrap();
+
+        for (what, sender) in [
+            ("no identity", Sender::Anonymous),
+            ("a token of another secret", Sender::OtherSecret),
+            (
+                "a valid token without the header signature",
+                Sender::TokenWithoutSignature,
+            ),
+        ] {
+            let (session_layer, _rx_slim, _rx_app) = setup_secret_session_layer();
+            let mut message = multicast_join_request(&session_layer);
+            match sender {
+                Sender::Anonymous => {}
+                Sender::OtherSecret => sign_as(&mut message, &other_secret),
+                Sender::TokenWithoutSignature => message
+                    .get_slim_header_mut()
+                    .set_identity(remote.get_token().unwrap()),
+            }
+
+            session_layer
+                .handle_message_from_slim(message)
+                .await
+                .unwrap();
+
+            // The test runtime is single-threaded: the join task has not run yet and
+            // holds its slot, so the request got as far as the verification.
+            assert_eq!(
+                session_layer.join_build_slots.available_permits(),
+                SessionLayer::<SharedSecret, SharedSecret>::JOIN_BUILD_SLOTS - 1,
+                "{what}: the request must reach the join task"
+            );
+
+            wait_for_join_task(&session_layer).await;
+            assert_eq!(
+                session_layer.pool_size(),
+                0,
+                "{what}: a join request that fails verification must not build a session"
+            );
+            assert!(session_layer.to_notify.read().is_empty());
+            assert!(
+                session_layer.reserve_id(42).is_some(),
+                "{what}: the session id must be released"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_enforced_identity_binding_applies_to_join_requests_before_the_build() {
+        let remote = SharedSecret::new("remote", JOIN_TEST_SECRET).unwrap();
+        // The subject of a shared-secret token is its id, randomized per instance.
+        let claims: serde_json::Value = remote.get_claims(remote.get_token().unwrap()).unwrap();
+        let sub = claims["sub"].as_str().unwrap();
+        let (channel_id, control_id) = name_id::channel_ids(sub, "ch", "data", "v1").unwrap();
+        let source_id = name_id::app_id(sub);
+
+        for (what, source, channel, control, built) in [
+            (
+                "a name id and channels its identity derives",
+                source_id,
+                channel_id,
+                control_id,
+                true,
+            ),
+            (
+                "a name id its identity doesn't derive",
+                1,
+                channel_id,
+                control_id,
+                false,
+            ),
+            (
+                "channels its identity doesn't derive",
+                source_id,
+                10,
+                11,
+                false,
+            ),
+        ] {
+            let (session_layer, _rx_slim, _rx_app) =
+                setup_secret_session_layer_with(IdentityBinding::Enforce);
+            let mut message = multicast_join_request_from(&session_layer, source, channel, control);
+            sign_as(&mut message, &remote);
+
+            session_layer
+                .handle_message_from_slim(message)
+                .await
+                .unwrap();
+            wait_for_join_task(&session_layer).await;
+
+            assert_eq!(session_layer.pool_size(), usize::from(built), "{what}");
+            assert_eq!(
+                session_layer.to_notify.read().len(),
+                usize::from(built),
+                "{what}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_join_request_for_an_id_being_built_takes_no_slot() {
+        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+        let message = pre_session_request(&session_layer, ProtoSessionMessageType::JoinRequest);
+        let _building = session_layer.reserve_id(42).unwrap();
+
+        let owners_before = Arc::strong_count(&session_layer);
+        session_layer
+            .handle_join_request(message, 42, ProtoSessionType::PointToPoint)
+            .unwrap();
+        assert_eq!(
+            Arc::strong_count(&session_layer),
+            owners_before,
+            "a join request for an id being built must not spawn a task"
+        );
+        assert_eq!(
+            session_layer.join_build_slots.available_permits(),
+            SessionLayer::<MockTokenProvider, MockVerifier>::JOIN_BUILD_SLOTS
+        );
+    }
+
+    #[tokio::test]
+    async fn test_join_request_with_an_out_of_range_id_takes_no_slot() {
+        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+        let message = pre_session_request(&session_layer, ProtoSessionMessageType::JoinRequest);
+
+        let owners_before = Arc::strong_count(&session_layer);
+        session_layer
+            .handle_join_request(message, u32::MAX, ProtoSessionType::PointToPoint)
+            .unwrap();
+        assert_eq!(
+            Arc::strong_count(&session_layer),
+            owners_before,
+            "a join request with an out-of-range id must not spawn a task"
+        );
+        assert!(session_layer.reserved_ids.lock().is_empty());
     }
 }
