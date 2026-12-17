@@ -62,6 +62,7 @@ anyhow = "1.0.103"
 
 arc-swap = "1.9.1"
 
+async-io = "2.6"
 async-stream = "0.3"
 async-trait = "0.1.88"
 aws-lc-rs = { version = "1.18", features = ["bindgen"] }
@@ -219,6 +220,7 @@ tracing-subscriber = "0.3.19"
 tracing-test = { version = "0.2.5", features = ["no-env-filter"] }
 trait-variant = "0.1"
 twox-hash = "2.1.1"
+uds_windows = "1.2"
 uniffi = "0.31.2"
 url = "2.5.0"
 uuid = { version = "1.15.1", features = ["v4"] }

@@ -15,11 +15,27 @@ use tonic::codegen::{Body, Bytes, StdError};
 use tonic::transport::{Channel, Uri};
 use tower::ServiceExt;
 
-#[cfg(target_family = "unix")]
+#[cfg(windows)]
+use super::unix_windows::UnixStream;
+#[cfg(any(target_family = "unix", windows))]
 use {
-    hyper_util::rt::TokioIo, std::error::Error as StdErrorTrait, std::path::PathBuf,
-    std::sync::Arc, tokio::net::UnixStream, tower::service_fn,
+    hyper_util::rt::TokioIo, std::error::Error as StdErrorTrait, std::sync::Arc, tower::service_fn,
 };
+#[cfg(target_family = "unix")]
+use {std::path::PathBuf, tokio::net::UnixStream};
+
+#[cfg(windows)]
+const WINDOWS_PATH_ESCAPES: percent_encoding::AsciiSet = percent_encoding::CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
 
 use crate::auth::ClientAuthenticator;
 use crate::errors::ConfigError;
@@ -212,6 +228,16 @@ impl ClientConfig {
             if path.is_empty() {
                 return Err(ConfigError::UnixSocketMissingPath);
             }
+            // A Windows path may hold backslashes and spaces, which a URI
+            // path can't. The socket path is read from the endpoint instead.
+            #[cfg(windows)]
+            let encoded = percent_encoding::utf8_percent_encode(
+                &path.replace('\\', "/"),
+                &WINDOWS_PATH_ESCAPES,
+            )
+            .to_string();
+            #[cfg(windows)]
+            let path = encoded.as_str();
             let normalized_path;
             let path_for_uri = if path.starts_with('/') {
                 path
@@ -271,7 +297,7 @@ impl ClientConfig {
         Ok(builder)
     }
 
-    #[cfg(target_family = "unix")]
+    #[cfg(any(target_family = "unix", windows))]
     fn map_transport_error(err: tonic::transport::Error) -> ConfigError {
         let mut source: Option<&(dyn StdErrorTrait + 'static)> = Some(&err);
         while let Some(err_ref) = source {
@@ -285,7 +311,7 @@ impl ClientConfig {
         ConfigError::from(err)
     }
 
-    #[cfg(target_family = "unix")]
+    #[cfg(any(target_family = "unix", windows))]
     pub(crate) async fn connect_unix_channel(
         &self,
         uri: Uri,
@@ -296,8 +322,10 @@ impl ClientConfig {
             return Err(ConfigError::UnixSocketTlsUnsupported);
         }
 
-        let path = uri.path();
-        let socket_path = Arc::new(PathBuf::from(path));
+        #[cfg(target_family = "unix")]
+        let socket_path = Arc::new(PathBuf::from(uri.path()));
+        #[cfg(windows)]
+        let socket_path = Arc::new(super::unix_windows::socket_path(&self.endpoint));
         let builder = self.create_channel_builder(uri)?;
 
         let make_connector = || {
@@ -330,7 +358,7 @@ impl ClientConfig {
         }
     }
 
-    #[cfg(not(target_family = "unix"))]
+    #[cfg(not(any(target_family = "unix", windows)))]
     pub(crate) async fn connect_unix_channel(
         &self,
         _uri: Uri,
@@ -590,7 +618,7 @@ mod tests {
         assert!(matches!(err, ConfigError::TransportError(_)));
     }
 
-    #[cfg(target_family = "unix")]
+    #[cfg(any(target_family = "unix", windows))]
     #[tokio::test]
     async fn test_connect_unix_channel_lazy_ok() {
         let mut client = ClientConfig::with_endpoint("unix:///tmp/slim-test.sock");
@@ -601,7 +629,7 @@ mod tests {
         assert!(channel.is_ok());
     }
 
-    #[cfg(target_family = "unix")]
+    #[cfg(any(target_family = "unix", windows))]
     #[tokio::test]
     async fn test_connect_unix_channel_non_lazy_error() {
         let mut client = ClientConfig::with_endpoint("unix:///tmp/slim-missing.sock");
@@ -616,7 +644,7 @@ mod tests {
         assert!(matches!(err, ConfigError::UnixSocketConnect(_)));
     }
 
-    #[cfg(not(target_family = "unix"))]
+    #[cfg(not(any(target_family = "unix", windows)))]
     #[tokio::test]
     async fn test_connect_unix_channel_unsupported() {
         let client = ClientConfig::with_endpoint("unix:///tmp/slim.sock");
