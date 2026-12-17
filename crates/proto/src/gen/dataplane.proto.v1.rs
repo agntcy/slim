@@ -516,10 +516,10 @@ pub struct LinkNegotiationPayload {
     /// responder sends 1088 byte ciphertext. Empty = classical encryption only.
     #[prost(bytes = "vec", optional, tag = "8")]
     pub link_kem_payload: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
-    /// Maximum gRPC message size (MiB) the sender accepts. Absent for legacy peers,
-    /// which are assumed to use the tonic default of 4 MiB.
-    #[prost(uint32, optional, tag = "9")]
-    pub max_message_size: ::core::option::Option<u32>,
+    /// Maximum gRPC message size, in bytes, the sender accepts. Absent for legacy
+    /// peers, which are assumed to use the tonic default of 4 MiB.
+    #[prost(uint64, optional, tag = "9")]
+    pub max_message_size_bytes: ::core::option::Option<u64>,
 }
 #[allow(clippy::all)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]

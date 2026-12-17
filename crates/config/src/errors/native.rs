@@ -5,6 +5,7 @@
 //! browser build uses the smaller [`super::ConfigError`] in `errors/wasm.rs`.
 
 use crate::auth::ConfigAuthError;
+use bytesize::ByteSize;
 use slim_auth::errors::AuthError;
 use thiserror::Error;
 
@@ -16,6 +17,8 @@ pub enum ConfigError {
     // Configuration / required fields
     #[error("missing the grpc server service")]
     MissingServices,
+    #[error("max_message_size {size} exceeds the maximum allowed of {max}")]
+    MessageSizeTooLarge { size: ByteSize, max: ByteSize },
     #[error("missing grpc endpoint")]
     MissingEndpoint,
 

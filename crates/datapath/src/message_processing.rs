@@ -107,9 +107,9 @@ struct MessageProcessorInternal {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     server_require_header_mac: bool,
 
-    /// Maximum gRPC message size (MiB) for server-accepted connections (see [`ServerConfig::max_message_size`]).
+    /// Maximum gRPC message size (bytes) for server-accepted connections (see [`ServerConfig::max_message_size`]).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    server_max_message_size: u32,
+    server_max_message_size: usize,
 
     /// Timeout for link negotiation to complete.
     negotiation_timeout: std::time::Duration,
@@ -157,7 +157,7 @@ impl MessageProcessor {
             service_id,
             String::new(),
             false,
-            slim_config::DEFAULT_MAX_MESSAGE_SIZE_MIB,
+            slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64() as usize,
             enforce_pqc,
             std::time::Duration::from_secs(5),
             false,
@@ -177,7 +177,7 @@ impl MessageProcessor {
             service_id,
             deployment_name,
             server_config.require_header_mac,
-            server_config.max_message_size,
+            server_config.max_message_size.as_u64() as usize,
             enforce_pqc,
             std::time::Duration::from_secs(server_config.negotiation_timeout_secs),
             relay_peer_publishes,
@@ -188,7 +188,7 @@ impl MessageProcessor {
         service_id: String,
         deployment_name: String,
         server_require_header_mac: bool,
-        server_max_message_size: u32,
+        server_max_message_size: usize,
         server_enforce_pqc: bool,
         negotiation_timeout: std::time::Duration,
         relay_peer_publishes: bool,
@@ -237,9 +237,9 @@ impl MessageProcessor {
             );
         }
 
-        if config.max_message_size != self.internal.server_max_message_size {
+        if config.max_message_size.as_u64() as usize != self.internal.server_max_message_size {
             warn!(
-                configured = config.max_message_size,
+                configured = %config.max_message_size,
                 processor = self.internal.server_max_message_size,
                 "server max_message_size differs from MessageProcessor; inbound connections use the processor value set at construction (prefer MessageProcessor::new_with_server_config)",
             );
@@ -270,7 +270,7 @@ impl MessageProcessor {
             .with_remote_addr(accepted.remote_addr)
             .with_local_addr(accepted.local_addr)
             .with_require_header_mac(self.internal.server_require_header_mac)
-            .with_max_message_size_mib(self.internal.server_max_message_size)
+            .with_max_message_size(self.internal.server_max_message_size)
             .with_cancellation_token(Some(cancellation_token.clone()));
 
         debug!(
@@ -458,7 +458,7 @@ impl MessageProcessor {
             TransportChannel::Grpc(never) => match never {},
             #[cfg(not(target_arch = "wasm32"))]
             TransportChannel::Grpc(grpc_channel) => {
-                let max_message_size = client_config.max_message_size as usize * 1024 * 1024;
+                let max_message_size = client_config.max_message_size.as_u64() as usize;
                 let mut client = DataPlaneServiceClient::new(grpc_channel)
                     .max_decoding_message_size(max_message_size)
                     .max_encoding_message_size(max_message_size);
@@ -564,7 +564,7 @@ impl MessageProcessor {
             .with_remote_addr(remote)
             .with_config_data(Some(client_config.clone()))
             .with_require_header_mac(client_config.require_header_mac)
-            .with_max_message_size_mib(client_config.max_message_size)
+            .with_max_message_size(client_config.max_message_size.as_u64() as usize)
             .with_cancellation_token(Some(cancellation_token.clone()));
         if let Some(link_id) = link_id {
             connection = connection.with_link_id(link_id);
@@ -2043,7 +2043,7 @@ impl MessageProcessor {
 #[cfg(not(target_arch = "wasm32"))]
 impl ServerHandler for MessageProcessor {
     fn grpc_routes(&self) -> Option<tonic::service::Routes> {
-        let max_message_size = self.internal.server_max_message_size as usize * 1024 * 1024;
+        let max_message_size = self.internal.server_max_message_size;
         let svc = DataPlaneServiceServer::from_arc(Arc::new(self.clone()))
             .max_decoding_message_size(max_message_size)
             .max_encoding_message_size(max_message_size);
@@ -2078,7 +2078,7 @@ impl DataPlaneService for MessageProcessor {
             .with_remote_addr(remote_addr)
             .with_local_addr(local_addr)
             .with_require_header_mac(self.internal.server_require_header_mac)
-            .with_max_message_size_mib(self.internal.server_max_message_size);
+            .with_max_message_size(self.internal.server_max_message_size);
 
         debug!(
             remote = ?connection.remote_addr(),
@@ -2245,7 +2245,7 @@ mod tests {
             connection_type: 0,
             node_id: String::new(),
             deployment_name: String::new(),
-            max_message_size: None,
+            max_message_size_bytes: None,
         };
         // Unknown connection: handler returns Ok without panic.
         assert!(
@@ -2309,7 +2309,7 @@ mod tests {
     async fn oversized_message_to_remote_conn_fails_with_message_context() {
         let processor = MessageProcessor::new();
         let (conn, mut rx) = make_server_conn_of_type(&processor, ConnType::Remote);
-        let max = slim_config::DEFAULT_MAX_MESSAGE_SIZE_MIB as usize * 1024 * 1024;
+        let max = slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64() as usize;
 
         let msg = Message::builder()
             .source(ProtoName::from_strings(["org", "ns", "source"]))
@@ -2336,8 +2336,8 @@ mod tests {
     async fn message_size_limit_follows_connection_config() {
         let processor = MessageProcessor::new();
         let (tx, mut rx) = mpsc::channel(16);
-        let conn =
-            Connection::new(ConnType::Remote, Channel::Server(tx)).with_max_message_size_mib(1);
+        let conn = Connection::new(ConnType::Remote, Channel::Server(tx))
+            .with_max_message_size(1024 * 1024);
         let conn_id = processor
             .forwarder()
             .on_connection_established(conn, None)
@@ -2361,10 +2361,10 @@ mod tests {
         assert!(rx.try_recv().is_ok());
     }
 
-    async fn negotiate_as_server(peer_limit: Option<u32>, local_mib: u32) -> (Connection, Message) {
+    async fn negotiate_as_server(peer_limit: Option<u64>, local: usize) -> (Connection, Message) {
         let (tx, mut reply_rx) = mpsc::channel(4);
-        let mut connection = Connection::new(ConnType::Remote, Channel::Server(tx))
-            .with_max_message_size_mib(local_mib);
+        let mut connection =
+            Connection::new(ConnType::Remote, Channel::Server(tx)).with_max_message_size(local);
         let request = Message::builder().build_link_negotiation(
             uuid::Uuid::new_v4().to_string(),
             "1.0.0",
@@ -2393,25 +2393,25 @@ mod tests {
     #[tokio::test]
     async fn negotiation_uses_smaller_of_local_and_peer_limit() {
         let mib = 1024 * 1024;
-        let (conn, reply) = negotiate_as_server(Some(2), 8).await;
+        let (conn, reply) = negotiate_as_server(Some(2 * mib as u64), 8 * mib).await;
         assert_eq!(conn.max_message_size(), 2 * mib);
         // the reply advertises the local limit
         assert_eq!(
             reply
                 .get_link_negotiation_payload()
                 .unwrap()
-                .max_message_size,
-            Some(8)
+                .max_message_size_bytes,
+            Some(8 * mib as u64)
         );
 
-        let (conn, _) = negotiate_as_server(Some(16), 8).await;
+        let (conn, _) = negotiate_as_server(Some(16 * mib as u64), 8 * mib).await;
         assert_eq!(conn.max_message_size(), 8 * mib);
     }
 
     #[tokio::test]
     async fn negotiation_assumes_default_limit_for_legacy_peer() {
         // A legacy peer does not send the field: assume the 4 MiB tonic default.
-        let (conn, _) = negotiate_as_server(None, 16).await;
+        let (conn, _) = negotiate_as_server(None, 16 * 1024 * 1024).await;
         assert_eq!(conn.max_message_size(), 4 * 1024 * 1024);
     }
 

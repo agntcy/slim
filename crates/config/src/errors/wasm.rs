@@ -7,12 +7,15 @@
 //! gRPC/TLS/auth/native-WebSocket; the wasm build only needs the surface
 //! exercised by `ClientConfig` validation and the gloo-net connect.
 
+use bytesize::ByteSize;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum ConfigError {
     #[error("missing endpoint")]
     MissingEndpoint,
+    #[error("max_message_size {size} exceeds the maximum allowed of {max}")]
+    MessageSizeTooLarge { size: ByteSize, max: ByteSize },
     #[error("invalid endpoint scheme")]
     InvalidEndpointScheme,
     #[error("websocket transport requires endpoint scheme ws:// or wss://")]

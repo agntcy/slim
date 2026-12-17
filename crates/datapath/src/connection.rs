@@ -94,14 +94,14 @@ impl Connection {
             header_hmac: None,
             require_header_mac: false,
             peer_node_id: None,
-            max_message_size: slim_config::DEFAULT_MAX_MESSAGE_SIZE_MIB as usize * 1024 * 1024,
+            max_message_size: slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64() as usize,
             peer_max_message_size: None,
         }
     }
 
     /// Set whether strict header MAC verification applies on this connection.
-    pub(crate) fn with_max_message_size_mib(mut self, mib: u32) -> Self {
-        self.max_message_size = (mib as usize).saturating_mul(1024 * 1024);
+    pub(crate) fn with_max_message_size(mut self, bytes: usize) -> Self {
+        self.max_message_size = bytes;
         self
     }
 
@@ -112,12 +112,12 @@ impl Connection {
             .map_or(self.max_message_size, |p| p.min(self.max_message_size))
     }
 
-    pub(crate) fn local_max_message_size_mib(&self) -> u32 {
-        (self.max_message_size / (1024 * 1024)) as u32
+    pub(crate) fn local_max_message_size(&self) -> usize {
+        self.max_message_size
     }
 
-    pub(crate) fn set_peer_max_message_size_mib(&mut self, mib: u32) {
-        self.peer_max_message_size = Some((mib as usize).saturating_mul(1024 * 1024));
+    pub(crate) fn set_peer_max_message_size(&mut self, bytes: usize) {
+        self.peer_max_message_size = Some(bytes);
     }
 
     pub(crate) fn with_require_header_mac(self, require_header_mac: bool) -> Self {

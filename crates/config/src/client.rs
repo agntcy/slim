@@ -11,6 +11,7 @@
 //! * `crate::grpc::client` — gRPC tonic channel building
 //! * `crate::websocket::client` — WebSocket channel building
 
+use bytesize::ByteSize;
 use duration_string::DurationString;
 use std::{collections::HashMap, time::Duration};
 
@@ -248,10 +249,12 @@ pub struct ClientConfig {
     #[schemars(with = "String")]
     pub request_timeout: DurationString,
 
-    /// Maximum size (in MiB) of a single gRPC message, applied to both
-    /// encoding and decoding. Messages larger than this are rejected.
+    /// Maximum size of a single gRPC message, applied to both encoding and
+    /// decoding (for example `"4MiB"` or `"512KiB"`). A plain integer is read
+    /// as a number of bytes. Messages larger than this are rejected.
     #[serde(default = "crate::default_max_message_size")]
-    pub max_message_size: u32,
+    #[schemars(with = "String")]
+    pub max_message_size: ByteSize,
 
     /// ReadBufferSize.
     pub buffer_size: Option<usize>,
@@ -374,6 +377,7 @@ impl Configuration for ClientConfig {
         #[cfg(not(target_arch = "wasm32"))]
         self.tls_setting.validate()?;
         validate_endpoint_scheme(&self.endpoint)?;
+        crate::validate_max_message_size(self.max_message_size)?;
 
         Ok(())
     }
@@ -444,7 +448,7 @@ impl ClientConfig {
         }
     }
 
-    pub fn with_max_message_size(self, max_message_size: u32) -> Self {
+    pub fn with_max_message_size(self, max_message_size: ByteSize) -> Self {
         Self {
             max_message_size,
             ..self
@@ -740,6 +744,38 @@ mod metadata_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_max_message_size_above_16_mib_is_rejected() {
+        let ok = ClientConfig::with_endpoint("http://localhost:46357")
+            .with_max_message_size(ByteSize::mib(16));
+        assert!(ok.validate().is_ok());
+
+        let too_big = ClientConfig::with_endpoint("http://localhost:46357")
+            .with_max_message_size(ByteSize::mib(16) + ByteSize::b(1));
+        assert!(matches!(
+            too_big.validate(),
+            Err(ConfigError::MessageSizeTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn test_max_message_size_accepts_human_readable_sizes() {
+        let parse = |v: &str| -> ClientConfig {
+            serde_json::from_str(&format!(
+                r#"{{"endpoint": "http://localhost:46357", "max_message_size": {v}}}"#
+            ))
+            .expect("deserialize")
+        };
+        assert_eq!(parse(r#""8MiB""#).max_message_size, ByteSize::mib(8));
+        assert_eq!(parse(r#""512 KiB""#).max_message_size, ByteSize::kib(512));
+        assert_eq!(parse(r#""1GiB""#).max_message_size, ByteSize::gib(1));
+        assert_eq!(parse("1048576").max_message_size, ByteSize::mib(1));
+
+        let default: ClientConfig =
+            serde_json::from_str(r#"{"endpoint": "http://localhost:46357"}"#).unwrap();
+        assert_eq!(default.max_message_size, ByteSize::mib(4));
+    }
+
     use super::*;
 
     #[test]

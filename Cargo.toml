@@ -84,6 +84,7 @@ diesel-async = { version = "0.10", features = [
 diesel_migrations = { version = "2" }
 display-error-chain = { version = "0.2" }
 drain = { version = "0.2", features = ["retain"] }
+bytesize = { version = "2.9.0", features = ["serde"] }
 duration-string = { version = "0.5.3", features = ["serde"] }
 fastwebsockets = { version = "0.10.0", features = [
     "upgrade",

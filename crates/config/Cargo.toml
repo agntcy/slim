@@ -29,6 +29,7 @@ base64 = { workspace = true }
 bytes = { workspace = true }
 display-error-chain = { workspace = true }
 drain = { workspace = true }
+bytesize = { workspace = true }
 duration-string = { workspace = true }
 fastwebsockets = { workspace = true }
 fs2 = { workspace = true }

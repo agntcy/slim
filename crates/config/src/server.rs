@@ -16,6 +16,7 @@
 //! callback. The polymorphic dispatch happens in the datapath
 //! (`message_processing`) based on `config.transport`.
 
+use bytesize::ByteSize;
 use duration_string::DurationString;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -102,10 +103,12 @@ pub struct ServerConfig {
     /// Maximum size (in MiB) of messages accepted by the server.
     pub max_frame_size: Option<u32>,
 
-    /// Maximum size (in MiB) of a single gRPC message, applied to both
-    /// encoding and decoding. Messages larger than this are rejected.
+    /// Maximum size of a single gRPC message, applied to both encoding and
+    /// decoding (for example `"4MiB"` or `"512KiB"`). A plain integer is read
+    /// as a number of bytes. Messages larger than this are rejected.
     #[serde(default = "crate::default_max_message_size")]
-    pub max_message_size: u32,
+    #[schemars(with = "String")]
+    pub max_message_size: ByteSize,
 
     /// MaxConcurrentStreams sets the limit on the number of concurrent streams to each ServerTransport.
     pub max_concurrent_streams: Option<u32>,
@@ -265,6 +268,7 @@ impl Configuration for ServerConfig {
     fn validate(&self) -> Result<(), Self::Error> {
         self.tls_setting.validate()?;
         validate_endpoint_scheme(&self.endpoint)?;
+        crate::validate_max_message_size(self.max_message_size)?;
         Ok(())
     }
 }
@@ -288,7 +292,7 @@ impl ServerConfig {
         Self { http2_only, ..self }
     }
 
-    pub fn with_max_message_size(self, max_message_size: u32) -> Self {
+    pub fn with_max_message_size(self, max_message_size: ByteSize) -> Self {
         Self {
             max_message_size,
             ..self
@@ -418,6 +422,22 @@ mod metadata_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_max_message_size_above_16_mib_is_rejected() {
+        let base = ServerConfig::with_endpoint("127.0.0.1:50051");
+        assert!(
+            base.clone()
+                .with_max_message_size(bytesize::ByteSize::mib(16))
+                .validate()
+                .is_ok()
+        );
+        assert!(matches!(
+            base.with_max_message_size(bytesize::ByteSize::mib(17))
+                .validate(),
+            Err(ConfigError::MessageSizeTooLarge { .. })
+        ));
+    }
+
     use super::*;
 
     #[test]
