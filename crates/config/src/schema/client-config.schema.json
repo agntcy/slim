@@ -75,7 +75,7 @@
     },
     "link_id": {
       "description": "Link identifier for this connection, used during link negotiation.\nDefaults to a randomly generated UUID v4.",
-      "type": "string",
+      "type": "string"
     },
     "metadata": {
       "description": "Arbitrary user-provided metadata.",
