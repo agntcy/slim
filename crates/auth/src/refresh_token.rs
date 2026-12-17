@@ -358,6 +358,12 @@ impl TokenProvider for RefreshTokenProvider {
     ) -> Result<(), AuthError> {
         Err(AuthError::MlsNotSupported)
     }
+
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        self.get_token().ok()?;
+        let exp = self.cached.read().as_ref()?.exp;
+        Some(UNIX_EPOCH + Duration::from_secs(exp))
+    }
 }
 
 #[cfg(test)]
@@ -471,6 +477,24 @@ mod tests {
 
         assert_eq!(persisted.lock().as_deref(), Some("rotated-token"));
         assert_eq!(*p.current_refresh_token.read(), "rotated-token");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn credential_expires_at_is_the_exchanged_token_expiry() {
+        let server = mock_idp("rotated-token").await;
+        let p = provider(&server, None);
+        assert_eq!(p.credential_expires_at(), None);
+
+        p.fetch_new_token().await.expect("exchange");
+        let remaining = p
+            .credential_expires_at()
+            .expect("expiry")
+            .duration_since(SystemTime::now())
+            .unwrap();
+        assert!(remaining > Duration::from_secs(3500) && remaining <= Duration::from_secs(3600));
+
+        p.cached.write().as_mut().unwrap().exp = 1;
+        assert_eq!(p.credential_expires_at(), None);
     }
 
     /// No callback configured is not an error; rotation still updates memory.

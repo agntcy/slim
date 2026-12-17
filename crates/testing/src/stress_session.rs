@@ -20,7 +20,7 @@ use slim_auth::shared_secret::SharedSecret;
 use slim_config::component::id::{ID, Kind};
 use slim_datapath::api::{ProtoName as Name, ProtoSessionType};
 use slim_service::Service;
-use slim_session::{Notification, SessionConfig};
+use slim_session::{Notification, SessionConfig, SessionError};
 use tracing::info;
 
 use crate::stress::{BenchmarkConfig, BenchmarkResult};
@@ -150,8 +150,14 @@ pub async fn run_session_benchmark(
             };
 
             // Count messages as they arrive on this session's rx channel.
-            while let Some(Ok(_msg)) = recv_ctx.rx.recv().await {
-                count.fetch_add(1, Ordering::Relaxed);
+            loop {
+                match recv_ctx.rx.recv().await {
+                    Some(Ok(_msg)) => {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(Err(SessionError::DecryptionFailed { .. })) => {}
+                    _ => break,
+                }
             }
         });
         recv_handles.push(handle);

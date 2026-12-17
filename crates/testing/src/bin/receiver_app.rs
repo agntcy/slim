@@ -36,7 +36,7 @@ use slim_config::component::ComponentBuilder;
 use slim_config::tls::client::TlsClientConfig;
 use slim_datapath::api::{ProtoName, ProtoPublishType};
 use slim_service::ServiceBuilder;
-use slim_session::{Direction, Notification};
+use slim_session::{Direction, Notification, SessionError};
 use slim_tracing::TracingConfiguration;
 use tokio::signal;
 
@@ -256,6 +256,7 @@ async fn run_receiver(args: Args) -> Result<()> {
 
                         tprintln!("[{}] Reply to initiator {}", full_name, source);
                     }
+                    Ok(Some(Err(SessionError::DecryptionFailed { .. }))) => continue,
                     Ok(Some(Err(e))) => {
                         tprintln!("[{}] Error receiving message: {}", full_name, e);
                         break;
