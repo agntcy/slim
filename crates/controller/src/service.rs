@@ -603,6 +603,26 @@ impl ControlPlane {
     }
 }
 
+/// Removes a stream's sender from `tx_channels` on drop, but only if the entry
+/// still belongs to that stream (a newer stream may have replaced it).
+struct TxChannelGuard {
+    controller: ControllerService,
+    endpoint: String,
+    tx: TxChannel,
+}
+
+impl Drop for TxChannelGuard {
+    fn drop(&mut self) {
+        let mut channels = self.controller.inner.tx_channels.write();
+        if channels
+            .get(&self.endpoint)
+            .is_some_and(|tx| tx.same_channel(&self.tx))
+        {
+            channels.remove(&self.endpoint);
+        }
+    }
+}
+
 impl ControllerService {
     fn resolve_connection_by_link_id(&self, link_id: &str) -> Result<Option<u64>, String> {
         let cached = self.inner.link_id_to_conn_id.read().get(link_id).copied();
@@ -1962,18 +1982,31 @@ impl ControllerService {
                 return;
             }
 
+            // Send queued notifications after the register request so that
+            // RegisterNodeRequest is always the first message on the stream.
+            this.send_queued_notifications(&tx, &endpoint).await;
+
             // Publish the sender only now, so notifications from other tasks
-            // cannot be sent ahead of the register request.
-            if let Some(cfg) = config.as_ref() {
+            // cannot be sent ahead of the register request. The guard removes
+            // the entry again when this stream is gone, so later notifications
+            // are queued instead of being sent into a dead channel.
+            let _tx_guard = config.as_ref().map(|cfg| {
                 this.inner
                     .tx_channels
                     .write()
                     .insert(cfg.endpoint.clone(), tx.clone());
-            }
+                TxChannelGuard {
+                    controller: this.clone(),
+                    endpoint: cfg.endpoint.clone(),
+                    tx: tx.clone(),
+                }
+            });
 
-            // Send queued notifications after the register request so that
-            // RegisterNodeRequest is always the first message on the stream.
-            this.send_queued_notifications(&tx, &endpoint).await;
+            // Anything queued while the sender was not yet published is older
+            // than what is sent directly from now on: flush it again.
+            if _tx_guard.is_some() {
+                this.send_queued_notifications(&tx, &endpoint).await;
+            }
 
             // Wait for RegisterNodeResponse from control plane before processing commands.
             if config.is_some() {
@@ -2349,6 +2382,37 @@ mod tests {
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
         assert!(logs_contain("received a register node request"));
+    }
+
+    #[tokio::test]
+    async fn tx_channel_guard_only_removes_its_own_sender() {
+        let (mut server, client, client_config) =
+            setup_control_planes("127.0.0.1:50062", "tx-guard-server", "tx-guard-client").await;
+        let controller = client.controller.clone();
+        let endpoint = client_config.endpoint.clone();
+
+        let (old_tx, _old_rx) = mpsc::channel(1);
+        let (new_tx, _new_rx) = mpsc::channel(1);
+        let guard = |tx: &TxChannel| TxChannelGuard {
+            controller: controller.clone(),
+            endpoint: endpoint.clone(),
+            tx: tx.clone(),
+        };
+
+        // A newer stream replaced the entry: the old stream's guard must not remove it.
+        controller
+            .inner
+            .tx_channels
+            .write()
+            .insert(endpoint.clone(), new_tx.clone());
+        drop(guard(&old_tx));
+        assert!(controller.inner.tx_channels.read().contains_key(&endpoint));
+
+        // The owning stream's guard removes it.
+        drop(guard(&new_tx));
+        assert!(!controller.inner.tx_channels.read().contains_key(&endpoint));
+
+        drop(server.shutdown().await);
     }
 
     #[tokio::test]
