@@ -550,8 +550,9 @@ impl ControlPlane {
 
         let cancellation_token = CancellationToken::new();
 
-        let tx = self
-            .controller
+        // The stream task publishes its sender in `tx_channels` itself, right
+        // after the register request, so nothing can precede RegisterNodeRequest.
+        self.controller
             .connect(client.clone(), cancellation_token.clone())
             .await?;
 
@@ -561,13 +562,6 @@ impl ControlPlane {
             .cancellation_tokens
             .write()
             .insert(client.endpoint.clone(), cancellation_token);
-
-        // Store the sender in the tx_channels map
-        self.controller
-            .inner
-            .tx_channels
-            .write()
-            .insert(client.endpoint.clone(), tx);
 
         // return the sender for control messages
         Ok(())
@@ -1968,6 +1962,15 @@ impl ControllerService {
                 return;
             }
 
+            // Publish the sender only now, so notifications from other tasks
+            // cannot be sent ahead of the register request.
+            if let Some(cfg) = config.as_ref() {
+                this.inner
+                    .tx_channels
+                    .write()
+                    .insert(cfg.endpoint.clone(), tx.clone());
+            }
+
             // Send queued notifications after the register request so that
             // RegisterNodeRequest is always the first message on the stream.
             this.send_queued_notifications(&tx, &endpoint).await;
@@ -2103,13 +2106,8 @@ impl ControllerService {
                         |e| {
                             error!(error = %e.chain(), "failed to reconnect to control plane");
                         },
-                        |tx| {
+                        |_| {
                             info!(%config.endpoint, "reconnected to control plane");
-
-                            this.inner
-                                .tx_channels
-                                .write()
-                                .insert(config.endpoint.clone(), tx);
                         },
                     )
             }
