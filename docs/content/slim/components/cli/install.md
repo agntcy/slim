@@ -14,13 +14,15 @@ Install `slimctl` with Homebrew on macOS, WinGet on Windows, and the install scr
     brew install slimctl
     ```
 
+    The cask covers macOS on Apple silicon (`arm64`). There is no Intel macOS build, use [Building from Source](#building-from-source) instead.
+
 === "Linux / macOS (install script)"
 
     ```bash
     curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install.sh | bash
     ```
 
-    The script installs the latest release for your OS and CPU (Linux and macOS, AMD64 and ARM64). On Linux, it selects the `gnu` or `musl` build for you. It puts `slimctl` in `/usr/local/bin` when you run it as root. Otherwise, it uses `~/.local/bin`. Make sure that directory is on your `PATH`.
+    The script installs the latest release for your OS and CPU (Linux on AMD64 and ARM64, macOS on Apple silicon). On Linux, it selects the `gnu` or `musl` build for you. It puts `slimctl` in `/usr/local/bin` when you run it as root. Otherwise, it uses `~/.local/bin`. Make sure that directory is on your `PATH`. On Intel Macs, it stops with an error, because there is no Intel macOS build.
 
     To change the install, set a variable on the `bash` side of the pipe:
 
@@ -143,6 +145,8 @@ Or run directly without installing:
 ```bash
 cargo run --bin slimctl -- help
 ```
+
+You can also install the published crate with `cargo install agntcy-slimctl`.
 
 ## Verify Installation
 
