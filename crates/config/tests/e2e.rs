@@ -422,7 +422,7 @@ mod tests {
     }
 
     // Verify that ServerConfig can also be used with a unix:// endpoint.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     #[traced_test]
     async fn test_unix_socket_server_config_grpc_configuration()
