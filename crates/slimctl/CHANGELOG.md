@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.1](https://github.com/agntcy/slim/compare/slimctl-v3.6.0...slimctl-v3.6.1) - 2026-12-18
+
+### Other
+
+- updated the following local packages: agntcy-slim-config, agntcy-slim-proto, agntcy-slim-datapath, agntcy-slim-session, agntcy-slim-tracing, agntcy-slim-service, agntcy-slim, agntcy-slim-channel-manager
+
 ## [3.6.0](https://github.com/agntcy/slim/compare/slimctl-v3.5.2...slimctl-v3.6.0) - 2026-12-17
 
 ### Fixed
