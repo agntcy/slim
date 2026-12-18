@@ -33,6 +33,8 @@ brew install slimctl
 
 On macOS, use Homebrew only. Do **not** run the install script on macOS. If you use both methods, the user gets two copies of `slimctl`.
 
+Homebrew covers Apple silicon only. If `uname -m` prints `x86_64`, there is no prebuilt binary: install with `cargo install agntcy-slimctl` instead.
+
 ### Windows (WinGet)
 
 ```powershell
