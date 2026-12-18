@@ -221,6 +221,16 @@ pub struct RegisterNodeResponse {
     pub connections: ::prost::alloc::vec::Vec<Connection>,
     #[prost(message, repeated, tag = "4")]
     pub routes: ::prost::alloc::vec::Vec<Route>,
+    /// Set together with success=false. Human-readable rejection reason.
+    #[prost(string, tag = "5")]
+    pub reason: ::prost::alloc::string::String,
+    /// Set together with success=false when retrying with the same request cannot
+    /// succeed (e.g. a malformed request). Absent/false means the failure may be
+    /// transient and the node should retry with backoff, so peers that do not know
+    /// this field keep the safe default. Authentication failures are not
+    /// permanent: a fresh token or a recovered identity provider can fix them.
+    #[prost(bool, tag = "6")]
+    pub permanent: bool,
 }
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
