@@ -2365,6 +2365,169 @@ mod tests {
         (control_plane_server, control_plane_client, client_config)
     }
 
+    /// Minimal control plane: records the first message of every control
+    /// stream and answers it with a registration response. The first
+    /// `reject_first` streams are rejected (transient), later ones acknowledged.
+    #[derive(Clone, Default)]
+    struct MockControlPlane {
+        streams: Arc<parking_lot::Mutex<Vec<Vec<ControlMessage>>>>,
+        reject_first: usize,
+    }
+
+    #[tonic::async_trait]
+    impl GrpcControllerService for MockControlPlane {
+        type OpenControlChannelStream =
+            Pin<Box<dyn Stream<Item = Result<ControlMessage, Status>> + Send + 'static>>;
+
+        async fn open_control_channel(
+            &self,
+            request: Request<tonic::Streaming<ControlMessage>>,
+        ) -> Result<Response<Self::OpenControlChannelStream>, Status> {
+            let index = {
+                let mut streams = self.streams.lock();
+                streams.push(vec![]);
+                streams.len() - 1
+            };
+            let reject = index < self.reject_first;
+            let streams = self.streams.clone();
+            let mut inbound = request.into_inner();
+            let (tx, rx) = mpsc::channel::<Result<ControlMessage, Status>>(16);
+
+            tokio::spawn(async move {
+                while let Some(Ok(msg)) = inbound.next().await {
+                    let is_register = matches!(msg.payload, Some(Payload::RegisterNodeRequest(_)));
+                    let message_id = msg.message_id.clone();
+                    streams.lock()[index].push(msg);
+                    if is_register {
+                        let resp = ControlMessage {
+                            message_id: uuid::Uuid::new_v4().to_string(),
+                            payload: Some(Payload::RegisterNodeResponse(
+                                v1::RegisterNodeResponse {
+                                    original_message_id: message_id,
+                                    success: !reject,
+                                    ..Default::default()
+                                },
+                            )),
+                        };
+                        if tx.send(Ok(resp)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+
+            Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+        }
+    }
+
+    /// Serve `mock` on `addr` and return a client config pointing at it.
+    async fn serve_mock(mock: MockControlPlane, addr: &str) -> ClientConfig {
+        let socket: std::net::SocketAddr = addr.parse().unwrap();
+        tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(ControllerServiceServer::new(mock))
+                .serve(socket)
+                .await
+                .unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        ClientConfig::with_endpoint(&format!("http://{addr}"))
+            .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure())
+    }
+
+    fn client_control_plane(name: &str, client_config: &ClientConfig) -> ControlPlane {
+        ControlPlane::new(ControlPlaneSettings {
+            id: name.to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients: vec![client_config.clone()],
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: MessageProcessor::new(),
+            connection_details: vec![],
+            auth_provider: None,
+        })
+    }
+
+    fn config_command_notification(i: usize) -> ControlMessage {
+        ControlMessage {
+            message_id: uuid::Uuid::new_v4().to_string(),
+            payload: Some(Payload::ConfigCommand(v1::ConfigurationCommand {
+                routes_to_set: vec![v1::Route {
+                    name: Some(
+                        ProtoName::from_strings(["race", "sub", &format!("name-{i}")])
+                            .with_id(i as u128),
+                    ),
+                    link_id: None,
+                    direction: None,
+                }],
+                ..Default::default()
+            })),
+        }
+    }
+
+    #[tokio::test]
+    async fn register_request_is_first_message_despite_concurrent_notifications() {
+        let mock = MockControlPlane::default();
+        let streams = mock.streams.clone();
+        let client_config = serve_mock(mock, "127.0.0.1:50063").await;
+        let mut client = client_control_plane("race-client", &client_config);
+        let controller = client.controller.clone();
+
+        // Hammer the notification path while the client connects.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let notifier = {
+            let (controller, cfg, stop) = (controller.clone(), client_config.clone(), stop.clone());
+            tokio::spawn(async move {
+                let mut i = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    controller
+                        .send_or_queue_notification(
+                            config_command_notification(i),
+                            std::slice::from_ref(&cfg),
+                        )
+                        .await;
+                    i += 1;
+                    tokio::task::yield_now().await;
+                }
+                i
+            })
+        };
+
+        client.run().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let sent = notifier.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let streams = streams.lock();
+        assert_eq!(streams.len(), 1, "expected exactly one control stream");
+        let messages = &streams[0];
+        assert!(
+            matches!(
+                messages.first().and_then(|m| m.payload.as_ref()),
+                Some(Payload::RegisterNodeRequest(_))
+            ),
+            "first message must be RegisterNodeRequest, got {:?}",
+            messages
+                .first()
+                .map(|m| std::mem::discriminant(m.payload.as_ref().unwrap()))
+        );
+
+        // Nothing is lost: everything the notifier produced was either
+        // delivered on the stream or is still queued.
+        let delivered = messages
+            .iter()
+            .filter(|m| matches!(m.payload, Some(Payload::ConfigCommand(_))))
+            .count();
+        let queued = controller.inner.pending_notifications.lock().len();
+        assert!(sent > 0);
+        assert!(
+            delivered + queued >= sent,
+            "{delivered} + {queued} < {sent}"
+        );
+    }
+
     #[tokio::test]
     #[traced_test]
     async fn test_end_to_end() {
