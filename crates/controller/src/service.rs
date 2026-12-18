@@ -1732,45 +1732,65 @@ impl ControllerService {
 
     /// Send notification to control plane or queue it if no connection is available.
     ///
+    /// Every notification goes through the pending queue and the queue is
+    /// drained in order under its lock, so a notification can never overtake an
+    /// older one that is still waiting (e.g. because the channel was full or the
+    /// connection was not yet registered).
+    ///
     /// Uses `try_send` to avoid blocking the caller when the bounded channel is
     /// full (e.g. due to HTTP/2 back-pressure).  Blocking here would stall the
     /// data-plane listener task, preventing it from resolving subscription acks
     /// that the control-message handler is waiting on — a deadlock.
     async fn send_or_queue_notification(&self, ctrl_msg: ControlMessage, clients: &[ClientConfig]) {
-        let mut sent = false;
-
-        for c in clients {
-            let tx = match self.inner.tx_channels.read().get(&c.endpoint) {
-                Some(tx) => tx.clone(),
-                None => continue,
-            };
-
-            match tx.try_send(Ok(ctrl_msg.clone())) {
-                Ok(()) => {
-                    sent = true;
-                }
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    debug!(
-                        endpoint = %c.endpoint,
-                        "channel full, queuing notification instead of blocking"
-                    );
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    debug!(
-                        endpoint = %c.endpoint,
-                        "channel closed, queuing notification"
-                    );
-                }
-            }
+        let mut queue = self.inner.pending_notifications.lock();
+        if queue.len() >= MAX_QUEUED_NOTIFICATIONS {
+            queue.pop_front();
+            debug!("queue full, removed oldest notification");
         }
+        queue.push_back(ctrl_msg);
+        self.drain_pending(&mut queue, clients);
+    }
 
-        if !sent {
-            let mut queue = self.inner.pending_notifications.lock();
-            if queue.len() >= MAX_QUEUED_NOTIFICATIONS {
-                queue.pop_front();
-                debug!("queue full, removed oldest notification");
+    /// Send queued notifications to the given (already registered) clients.
+    fn flush_pending_notifications(&self, clients: &[ClientConfig]) {
+        let mut queue = self.inner.pending_notifications.lock();
+        self.drain_pending(&mut queue, clients);
+    }
+
+    /// Send queued notifications in order until one cannot be delivered to any
+    /// client. Must be called with the queue lock held (`queue`).
+    fn drain_pending(&self, queue: &mut VecDeque<ControlMessage>, clients: &[ClientConfig]) {
+        while let Some(front) = queue.front() {
+            let mut sent = false;
+            for c in clients {
+                let tx = match self.inner.tx_channels.read().get(&c.endpoint) {
+                    Some(tx) => tx.clone(),
+                    None => continue,
+                };
+
+                match tx.try_send(Ok(front.clone())) {
+                    Ok(()) => {
+                        sent = true;
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        debug!(
+                            endpoint = %c.endpoint,
+                            "channel full, keeping notification queued instead of blocking"
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        debug!(
+                            endpoint = %c.endpoint,
+                            "channel closed, keeping notification queued"
+                        );
+                    }
+                }
             }
-            queue.push_back(ctrl_msg);
+
+            if !sent {
+                break;
+            }
+            queue.pop_front();
         }
     }
 
@@ -2002,10 +2022,10 @@ impl ControllerService {
                 }
             });
 
-            // Anything queued while the sender was not yet published is older
-            // than what is sent directly from now on: flush it again.
-            if _tx_guard.is_some() {
-                this.send_queued_notifications(&tx, &endpoint).await;
+            // Anything queued while the sender was not yet published goes out
+            // now, in order, ahead of anything newer (all sends use the queue).
+            if let Some(cfg) = config.as_ref() {
+                this.flush_pending_notifications(std::slice::from_ref(cfg));
             }
 
             // Wait for RegisterNodeResponse from control plane before processing commands.
@@ -2130,6 +2150,10 @@ impl ControllerService {
             }
 
             info!(%endpoint, "control plane stream closed");
+
+            // Unpublish the (now dead) sender before reconnecting, so
+            // notifications are queued rather than sent into it.
+            drop(_tx_guard);
 
             if retry_connect && let Some(config) = config {
                 info!(%config.endpoint, "retrying connection to control plane");
@@ -2430,7 +2454,12 @@ mod tests {
                 .await
                 .unwrap();
         });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(socket).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         ClientConfig::with_endpoint(&format!("http://{addr}"))
             .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure())
     }
@@ -2474,58 +2503,114 @@ mod tests {
         let mut client = client_control_plane("race-client", &client_config);
         let controller = client.controller.clone();
 
-        // Hammer the notification path while the client connects.
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Hammer the notification path while the client connects (bounded, so
+        // the queue never overflows and drops messages).
+        const SENT: usize = 200;
         let notifier = {
-            let (controller, cfg, stop) = (controller.clone(), client_config.clone(), stop.clone());
+            let (controller, cfg) = (controller.clone(), client_config.clone());
             tokio::spawn(async move {
-                let mut i = 0;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for i in 0..SENT {
                     controller
                         .send_or_queue_notification(
                             config_command_notification(i),
                             std::slice::from_ref(&cfg),
                         )
                         .await;
-                    i += 1;
                     tokio::task::yield_now().await;
                 }
-                i
             })
         };
 
         client.run().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let sent = notifier.await.unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        notifier.await.unwrap();
+
+        // Everything is delivered once the stream is registered.
+        let route_ids = |streams: &Vec<Vec<ControlMessage>>| -> Vec<u128> {
+            streams
+                .first()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|m| match &m.payload {
+                            Some(Payload::ConfigCommand(c)) => c
+                                .routes_to_set
+                                .first()
+                                .and_then(|r| r.name.as_ref())
+                                .map(|n| n.id()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let delivered = route_ids(&streams.lock()).len();
+            if delivered == SENT {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "delivered {delivered} of {SENT} notifications"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
         let streams = streams.lock();
         assert_eq!(streams.len(), 1, "expected exactly one control stream");
-        let messages = &streams[0];
         assert!(
             matches!(
-                messages.first().and_then(|m| m.payload.as_ref()),
+                streams[0].first().and_then(|m| m.payload.as_ref()),
                 Some(Payload::RegisterNodeRequest(_))
             ),
             "first message must be RegisterNodeRequest, got {:?}",
-            messages
+            streams[0]
                 .first()
                 .map(|m| std::mem::discriminant(m.payload.as_ref().unwrap()))
         );
-
-        // Nothing is lost: everything the notifier produced was either
-        // delivered on the stream or is still queued.
-        let delivered = messages
-            .iter()
-            .filter(|m| matches!(m.payload, Some(Payload::ConfigCommand(_))))
-            .count();
-        let queued = controller.inner.pending_notifications.lock().len();
-        assert!(sent > 0);
-        assert!(
-            delivered + queued >= sent,
-            "{delivered} + {queued} < {sent}"
+        assert_eq!(
+            route_ids(&streams),
+            (0..SENT as u128).collect::<Vec<_>>(),
+            "notifications must arrive in order"
         );
+        assert_eq!(controller.inner.pending_notifications.lock().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn notifications_keep_order_when_channel_is_full() {
+        let client_config = ClientConfig::with_endpoint("http://127.0.0.1:1");
+        let client = client_control_plane("order-client", &client_config);
+        let controller = client.controller.clone();
+        let clients = std::slice::from_ref(&client_config);
+
+        // A published sender with room for a single message.
+        let (tx, mut rx) = mpsc::channel(1);
+        controller
+            .inner
+            .tx_channels
+            .write()
+            .insert(client_config.endpoint.clone(), tx);
+
+        let id = |m: ControlMessage| match m.payload {
+            Some(Payload::ConfigCommand(c)) => c.routes_to_set[0].name.as_ref().unwrap().id(),
+            _ => panic!("unexpected payload"),
+        };
+
+        controller
+            .send_or_queue_notification(config_command_notification(0), clients)
+            .await; // delivered, channel now full
+        controller
+            .send_or_queue_notification(config_command_notification(1), clients)
+            .await; // queued: channel full
+        assert_eq!(id(rx.recv().await.unwrap().unwrap()), 0);
+
+        // 2 must not overtake the still-queued 1.
+        controller
+            .send_or_queue_notification(config_command_notification(2), clients)
+            .await;
+        assert_eq!(id(rx.recv().await.unwrap().unwrap()), 1);
+        controller.flush_pending_notifications(clients);
+        assert_eq!(id(rx.recv().await.unwrap().unwrap()), 2);
+        assert_eq!(controller.inner.pending_notifications.lock().len(), 0);
     }
 
     #[tokio::test]
@@ -2549,8 +2634,8 @@ mod tests {
 
     #[tokio::test]
     async fn tx_channel_guard_only_removes_its_own_sender() {
-        let (mut server, client, client_config) =
-            setup_control_planes("127.0.0.1:50062", "tx-guard-server", "tx-guard-client").await;
+        let client_config = ClientConfig::with_endpoint("http://127.0.0.1:1");
+        let client = client_control_plane("tx-guard-client", &client_config);
         let controller = client.controller.clone();
         let endpoint = client_config.endpoint.clone();
 
@@ -2574,8 +2659,6 @@ mod tests {
         // The owning stream's guard removes it.
         drop(guard(&new_tx));
         assert!(!controller.inner.tx_channels.read().contains_key(&endpoint));
-
-        drop(server.shutdown().await);
     }
 
     #[tokio::test]
