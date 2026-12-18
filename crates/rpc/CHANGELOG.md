@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.1](https://github.com/agntcy/slim/compare/slim-rpc-v3.6.0...slim-rpc-v3.6.1) - 2026-12-18
+
+### Other
+
+- updated the following local packages: agntcy-slim-config, agntcy-slim-datapath, agntcy-slim-session, agntcy-slim-service, agntcy-slim-bindings
+
 ## [3.6.0](https://github.com/agntcy/slim/compare/slim-rpc-v3.5.2...slim-rpc-v3.6.0) - 2026-12-17
 
 ### Fixed

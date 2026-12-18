@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.3](https://github.com/agntcy/slim/compare/slim-datapath-v0.20.2...slim-datapath-v0.20.3) - 2026-12-18
+
+### Other
+
+- updated the following local packages: agntcy-slim-config, agntcy-slim-proto
+
 ## [0.20.2](https://github.com/agntcy/slim/compare/slim-datapath-v0.20.1...slim-datapath-v0.20.2) - 2026-12-17
 
 ### Other
