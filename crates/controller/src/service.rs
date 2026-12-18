@@ -2790,6 +2790,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn registration_is_retried_after_rejection_and_keeps_queued_notifications() {
+        let mock = MockControlPlane {
+            reject_first: 2,
+            ..Default::default()
+        };
+        let streams = mock.streams.clone();
+        let client_config = serve_mock(mock, "127.0.0.1:50064").await;
+        let mut client = client_control_plane("retry-client", &client_config);
+        let controller = client.controller.clone();
+
+        // Queued while disconnected; must survive the rejected attempts.
+        const N: usize = 3;
+        for i in 0..N {
+            controller
+                .send_or_queue_notification(
+                    config_command_notification(i),
+                    std::slice::from_ref(&client_config),
+                )
+                .await;
+        }
+
+        client.run().await.unwrap();
+
+        // Two rejections, then an acknowledged third stream (backoff ~1s + ~2s).
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let registered = controller
+                .inner
+                .tx_channels
+                .read()
+                .contains_key(&client_config.endpoint);
+            if registered && streams.lock().len() >= 3 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "client did not re-register, streams opened: {}",
+                streams.lock().len()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let streams = streams.lock();
+        assert_eq!(streams.len(), 3, "no further attempts after the ack");
+        let config_commands = |msgs: &Vec<ControlMessage>| {
+            msgs.iter()
+                .filter(|m| matches!(m.payload, Some(Payload::ConfigCommand(_))))
+                .count()
+        };
+        for (i, msgs) in streams.iter().enumerate() {
+            assert!(
+                matches!(
+                    msgs.first().and_then(|m| m.payload.as_ref()),
+                    Some(Payload::RegisterNodeRequest(_))
+                ),
+                "stream {i} must start with RegisterNodeRequest"
+            );
+        }
+        // Rejected attempts must not consume the queue.
+        assert_eq!(config_commands(&streams[0]), 0);
+        assert_eq!(config_commands(&streams[1]), 0);
+        assert_eq!(config_commands(&streams[2]), N);
+        assert_eq!(controller.inner.pending_notifications.lock().len(), 0);
+    }
+
+    #[tokio::test]
     #[traced_test]
     async fn test_end_to_end() {
         let (mut control_plane_server, mut control_plane_client, _client_cfg) =
