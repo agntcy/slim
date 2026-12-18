@@ -2813,15 +2813,20 @@ mod tests {
 
         client.run().await.unwrap();
 
-        // Two rejections, then an acknowledged third stream (backoff ~1s + ~2s).
+        // Two rejections, then an acknowledged third stream (backoff ~1s + ~2s),
+        // which receives the queued notifications.
+        let config_commands = |msgs: &Vec<ControlMessage>| {
+            msgs.iter()
+                .filter(|m| matches!(m.payload, Some(Payload::ConfigCommand(_))))
+                .count()
+        };
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         loop {
-            let registered = controller
-                .inner
-                .tx_channels
-                .read()
-                .contains_key(&client_config.endpoint);
-            if registered && streams.lock().len() >= 3 {
+            let done = {
+                let streams = streams.lock();
+                streams.len() >= 3 && config_commands(&streams[2]) == N
+            };
+            if done {
                 break;
             }
             assert!(
@@ -2831,15 +2836,11 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        // Give a spurious fourth attempt a chance to show up.
         tokio::time::sleep(Duration::from_millis(300)).await;
 
         let streams = streams.lock();
         assert_eq!(streams.len(), 3, "no further attempts after the ack");
-        let config_commands = |msgs: &Vec<ControlMessage>| {
-            msgs.iter()
-                .filter(|m| matches!(m.payload, Some(Payload::ConfigCommand(_))))
-                .count()
-        };
         for (i, msgs) in streams.iter().enumerate() {
             assert!(
                 matches!(
