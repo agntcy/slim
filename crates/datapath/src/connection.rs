@@ -54,6 +54,13 @@ pub struct Connection {
 
     /// Remote node identifier, set during link negotiation.
     peer_node_id: Option<String>,
+
+    /// Maximum encoded size (in bytes) of a message this node accepts.
+    max_message_size: usize,
+
+    /// Maximum encoded size (in bytes) the remote peer accepts, learned during
+    /// link negotiation. `None` until negotiation completes.
+    peer_max_message_size: Option<usize>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -87,10 +94,32 @@ impl Connection {
             header_hmac: None,
             require_header_mac: false,
             peer_node_id: None,
+            max_message_size: slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64() as usize,
+            peer_max_message_size: None,
         }
     }
 
     /// Set whether strict header MAC verification applies on this connection.
+    pub(crate) fn with_max_message_size(mut self, bytes: usize) -> Self {
+        self.max_message_size = bytes;
+        self
+    }
+
+    /// Maximum size (in bytes) of a message that can be sent on this connection:
+    /// the smaller of the local and the peer limit.
+    pub(crate) fn max_message_size(&self) -> usize {
+        self.peer_max_message_size
+            .map_or(self.max_message_size, |p| p.min(self.max_message_size))
+    }
+
+    pub(crate) fn local_max_message_size(&self) -> usize {
+        self.max_message_size
+    }
+
+    pub(crate) fn set_peer_max_message_size(&mut self, bytes: usize) {
+        self.peer_max_message_size = Some(bytes);
+    }
+
     pub(crate) fn with_require_header_mac(self, require_header_mac: bool) -> Self {
         Self {
             require_header_mac,

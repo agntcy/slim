@@ -44,3 +44,28 @@ cfg_if::cfg_if! {
         pub mod websocket;
     }
 }
+
+pub use bytesize::ByteSize;
+
+/// Default maximum size of a single message exchanged over a gRPC connection.
+/// Matches the tonic default decoding limit.
+pub const DEFAULT_MAX_MESSAGE_SIZE: ByteSize = ByteSize::mib(4);
+
+/// Default for `max_message_size` in serde-deserialized configurations.
+pub(crate) fn default_max_message_size() -> ByteSize {
+    DEFAULT_MAX_MESSAGE_SIZE
+}
+
+/// Upper bound accepted for `max_message_size`.
+pub const MAX_ALLOWED_MESSAGE_SIZE: ByteSize = ByteSize::mib(16);
+
+/// Reject a `max_message_size` above [`MAX_ALLOWED_MESSAGE_SIZE`].
+pub(crate) fn validate_max_message_size(size: ByteSize) -> Result<(), crate::errors::ConfigError> {
+    if size > MAX_ALLOWED_MESSAGE_SIZE {
+        return Err(crate::errors::ConfigError::MessageSizeTooLarge {
+            size,
+            max: MAX_ALLOWED_MESSAGE_SIZE,
+        });
+    }
+    Ok(())
+}

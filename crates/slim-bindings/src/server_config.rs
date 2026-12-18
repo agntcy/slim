@@ -160,6 +160,7 @@ impl From<ServerConfig> for CoreServerConfig {
             tls_setting: config.tls.into(),
             http2_only: config.http2_only.unwrap_or(core_defaults.http2_only),
             max_frame_size: config.max_frame_size.or(core_defaults.max_frame_size),
+            max_message_size: core_defaults.max_message_size,
             max_concurrent_streams: config
                 .max_concurrent_streams
                 .or(core_defaults.max_concurrent_streams),

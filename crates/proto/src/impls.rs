@@ -1758,6 +1758,7 @@ impl ProtoMessageBuilder {
         connection_type: LinkConnectionType,
         node_id: impl Into<String>,
         deployment_name: impl Into<String>,
+        max_message_size_bytes: Option<u64>,
     ) -> ProtoMessage {
         let link = ProtoLink {
             link_type: Some(ProtoLinkType::LinkNegotiation(LinkNegotiationPayload {
@@ -1769,6 +1770,7 @@ impl ProtoMessageBuilder {
                 node_id: node_id.into(),
                 deployment_name: deployment_name.into(),
                 link_kem_payload,
+                max_message_size_bytes,
             })),
         };
         ProtoMessage::new(self.metadata, ProtoLinkMessageType(link))
@@ -2463,6 +2465,7 @@ mod message_tests {
                 connection_type: 0,
                 node_id: String::new(),
                 deployment_name: String::new(),
+                max_message_size_bytes: None,
             })),
         };
         let msg = ProtoMessage::new(HashMap::new(), ProtoLinkMessageType(link));
@@ -2480,8 +2483,15 @@ mod message_tests {
             LinkConnectionType::Remote,
             "",
             "",
+            Some(8 * 1024 * 1024),
         );
         assert!(msg.is_link());
+        assert_eq!(
+            msg.get_link_negotiation_payload()
+                .unwrap()
+                .max_message_size_bytes,
+            Some(8 * 1024 * 1024)
+        );
         assert!(!msg.is_publish());
         assert!(!msg.is_subscribe());
         assert!(msg.validate().is_ok());
@@ -2498,6 +2508,7 @@ mod message_tests {
             LinkConnectionType::Remote,
             "",
             "",
+            None,
         );
         assert!(msg.is_link());
         assert!(msg.validate().is_ok());
