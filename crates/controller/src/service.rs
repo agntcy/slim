@@ -626,6 +626,16 @@ impl ControlPlane {
                 slim_config::errors::ConfigError::GrpcChannelUnsupportedTransport,
             ));
         }
+        // `validate` lets a bare `host:port` through, but the channel can only
+        // be built for these schemes, so it would be retried forever.
+        if !["http://", "https://", "unix://"]
+            .iter()
+            .any(|scheme| client.endpoint.starts_with(scheme))
+        {
+            return Err(ControllerError::ConfigError(
+                slim_config::errors::ConfigError::InvalidEndpointScheme,
+            ));
+        }
         Ok(())
     }
 
@@ -3095,7 +3105,7 @@ mod tests {
                 .is_empty()
         );
 
-        for endpoint in ["foo://localhost:1", "ws://localhost:1", ""] {
+        for endpoint in ["foo://localhost:1", "ws://localhost:1", "localhost:1", ""] {
             let client_config = ClientConfig::with_endpoint(endpoint)
                 .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure());
             let mut client = client_control_plane("bad-config-client", &client_config);
