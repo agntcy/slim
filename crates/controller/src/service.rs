@@ -54,16 +54,19 @@ use slim_datapath::tables::{ConnType, SubscriptionTable};
 const STABLE_SESSION: Duration = Duration::from_secs(60);
 
 /// Clears the "retry task running" flag if the retry task is dropped without
-/// clearing it itself.
-struct QueueRetryFlag<'a> {
-    active: &'a std::sync::atomic::AtomicBool,
+/// clearing it itself. It is created before the task is spawned and moved into
+/// it, so it also covers a task that is dropped before it ever ran.
+struct QueueRetryFlag {
+    controller: ControllerService,
     armed: bool,
 }
 
-impl Drop for QueueRetryFlag<'_> {
+impl Drop for QueueRetryFlag {
     fn drop(&mut self) {
         if self.armed {
-            self.active
+            self.controller
+                .inner
+                .queue_retry_active
                 .store(false, std::sync::atomic::Ordering::Release);
         }
     }
@@ -217,7 +220,7 @@ struct ControllerServiceInternal {
 
     /// control plane client configurations (all of them, whichever caller
     /// triggers a delivery retry)
-    clients: Vec<ClientConfig>,
+    clients: parking_lot::RwLock<Vec<ClientConfig>>,
 
     /// connection details for CP reconciled outbound data-plane connections
     outbound_clients: Vec<ClientConfig>,
@@ -435,7 +438,7 @@ impl ControlPlane {
                     link_id_to_conn_id: parking_lot::RwLock::new(HashMap::new()),
                     stream_handles: parking_lot::Mutex::new(HashMap::new()),
                     registered_endpoints: parking_lot::Mutex::new(std::collections::HashSet::new()),
-                    clients: config.clients,
+                    clients: parking_lot::RwLock::new(config.clients),
                     outbound_clients: config.outbound_clients,
                     dataplane_clients: config.dataplane_clients,
                     auth_provider: config.auth_provider,
@@ -448,6 +451,7 @@ impl ControlPlane {
 
     /// Take an existing ControlPlane instance and return a new one with the provided clients.
     pub fn with_clients(mut self, clients: Vec<ClientConfig>) -> Self {
+        *self.controller.inner.clients.write() = clients.clone();
         self.clients = clients;
         self
     }
@@ -1928,19 +1932,20 @@ impl ControllerService {
             return;
         }
         let this = self.clone();
+        let flag = QueueRetryFlag {
+            controller: self.clone(),
+            armed: true,
+        };
         tokio::spawn(async move {
-            // If the task is dropped (e.g. the runtime shuts down) while
-            // sleeping, the flag must not stay set forever.
-            let mut flag = QueueRetryFlag {
-                active: &this.inner.queue_retry_active,
-                armed: true,
-            };
+            // Capture the whole guard (not just a field of it) in the task.
+            let mut flag = flag;
             loop {
                 tokio::time::sleep(QUEUE_RETRY_INTERVAL).await;
                 let mut queue = this.inner.pending_notifications.lock();
                 // All control plane clients, not just the ones of the caller that
                 // started this task: it serves every later enqueue too.
-                let blocked = this.drain_pending(&mut queue, &this.inner.clients);
+                let clients = this.inner.clients.read().clone();
+                let blocked = this.drain_pending(&mut queue, &clients);
                 if !blocked {
                     // Cleared under the queue lock so a concurrent enqueue either
                     // sees the flag still set or schedules a new task.
@@ -2265,7 +2270,14 @@ impl ControllerService {
             };
 
             let acked_at = std::time::Instant::now();
-            let tx_guard = self.activate(&config, &tx, resp).await;
+            // Activating can wait on the control plane (queued notifications,
+            // subscription acks), so it must not delay a shutdown. Dropping it
+            // also drops the guard that unpublishes the sender.
+            let tx_guard = tokio::select! {
+                guard = self.activate(&config, &tx, resp) => guard,
+                _ = cancellation_token.cancelled() => return,
+                _ = watch.clone().signaled() => return,
+            };
             let lost = self
                 .run_stream_loop(stream, &tx, &cancellation_token, &watch)
                 .await;
@@ -2944,9 +2956,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn with_clients_updates_the_clients_used_by_the_retry_task() {
+        let client_config = ClientConfig::with_endpoint("http://127.0.0.1:1");
+        let client = ControlPlane::new(ControlPlaneSettings {
+            id: "with-clients".to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients: vec![],
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: MessageProcessor::new(),
+            connection_details: vec![],
+            auth_provider: None,
+        })
+        .with_clients(vec![client_config.clone()]);
+        assert_eq!(
+            client
+                .controller
+                .inner
+                .clients
+                .read()
+                .first()
+                .map(|c| c.endpoint.clone()),
+            Some(client_config.endpoint)
+        );
+    }
+
+    #[tokio::test]
     async fn retry_task_serves_all_configured_clients() {
-        // Two control planes, both published; the retry task is started on behalf
-        // of client A only (as `activate` does) and A then goes away.
+        // Two control planes, both published. The retry task is started by a
+        // flush on behalf of client A only (as `activate` does), and A then goes
+        // away: the task must keep serving B.
         let a = ClientConfig::with_endpoint("http://127.0.0.1:1");
         let b = ClientConfig::with_endpoint("http://127.0.0.1:2");
         let client = ControlPlane::new(ControlPlaneSettings {
@@ -2966,47 +3006,83 @@ mod tests {
         let (tx_b, mut rx_b) = mpsc::channel(1);
         {
             let mut channels = controller.inner.tx_channels.write();
-            channels.insert(a.endpoint.clone(), tx_a);
-            channels.insert(b.endpoint.clone(), tx_b);
+            channels.insert(a.endpoint.clone(), tx_a.clone());
+            channels.insert(b.endpoint.clone(), tx_b.clone());
+        }
+        // Both channels are full.
+        tx_a.try_send(Ok(config_command_notification(100))).unwrap();
+        tx_b.try_send(Ok(config_command_notification(100))).unwrap();
+        for i in 0..2 {
+            controller
+                .inner
+                .pending_notifications
+                .lock()
+                .push_back(config_command_notification(i));
         }
 
-        // Fill both channels, then queue two more: they are blocked by both.
-        let both = [a.clone(), b.clone()];
-        for i in 0..3 {
+        // The flush for A finds A full and starts the retry task.
+        controller.flush_pending_notifications(std::slice::from_ref(&a));
+        assert!(
             controller
-                .send_or_queue_notification(config_command_notification(i), &both)
-                .await;
-        }
-        assert_eq!(controller.inner.pending_notifications.lock().len(), 2);
+                .inner
+                .queue_retry_active
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
 
         // A goes away (stream died); B drains.
         controller.inner.tx_channels.write().remove(&a.endpoint);
         drop(rx_a);
-        assert_eq!(route_id(&rx_b.recv().await.unwrap().unwrap()), 0);
+        assert_eq!(route_id(&rx_b.recv().await.unwrap().unwrap()), 100);
         let next = tokio::time::timeout(Duration::from_secs(5), rx_b.recv())
             .await
             .expect("queued notification was never delivered to the remaining client")
             .unwrap()
             .unwrap();
-        assert_eq!(route_id(&next), 1);
+        assert_eq!(route_id(&next), 0);
     }
 
-    #[tokio::test]
-    async fn queue_retry_flag_is_reset_when_the_task_is_dropped() {
+    #[test]
+    fn queue_retry_flag_is_reset_when_the_task_is_dropped() {
+        // The retry task runs on its own runtime, dropped below while the task
+        // is still sleeping.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let client_config = ClientConfig::with_endpoint("http://127.0.0.1:1");
-        let client = client_control_plane("flag-client", &client_config);
-        let controller = client.controller.clone();
+        let controller = rt.block_on(async {
+            client_control_plane("flag-client", &client_config)
+                .controller
+                .clone()
+        });
 
-        // Dropping the guard of a running (never finished) task clears the flag.
+        // A published channel that is full, so the retry task is started.
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(Ok(config_command_notification(100))).unwrap();
         controller
             .inner
-            .queue_retry_active
-            .store(true, std::sync::atomic::Ordering::Release);
-        let flag = QueueRetryFlag {
-            active: &controller.inner.queue_retry_active,
-            armed: true,
-        };
-        drop(flag);
+            .tx_channels
+            .write()
+            .insert(client_config.endpoint.clone(), tx);
+        controller
+            .inner
+            .pending_notifications
+            .lock()
+            .push_back(config_command_notification(0));
+
+        // Start the task, then drop the runtime: the task is dropped without
+        // finishing.
+        rt.block_on(async {
+            controller.flush_pending_notifications(std::slice::from_ref(&client_config));
+        });
+        assert!(
+            controller
+                .inner
+                .queue_retry_active
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        drop(rt);
+
         assert!(
             !controller
                 .inner
@@ -3049,6 +3125,15 @@ mod tests {
             })
         };
         tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // The sender is only published once the old batch is out.
+        assert!(
+            !controller
+                .inner
+                .tx_channels
+                .read()
+                .contains_key(&client_config.endpoint)
+        );
 
         // Produced while `activate` is still sending the old batch.
         controller
