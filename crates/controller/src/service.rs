@@ -2550,6 +2550,8 @@ mod tests {
     struct MockControlPlane {
         streams: Arc<parking_lot::Mutex<Vec<Vec<ControlMessage>>>>,
         reject_first: usize,
+        /// Reason sent with each rejection (empty, like an older control plane).
+        reject_reason: String,
     }
 
     #[tonic::async_trait]
@@ -2567,6 +2569,7 @@ mod tests {
                 streams.len() - 1
             };
             let reject = index < self.reject_first;
+            let reject_reason = self.reject_reason.clone();
             let streams = self.streams.clone();
             let mut inbound = request.into_inner();
             let (tx, rx) = mpsc::channel::<Result<ControlMessage, Status>>(16);
@@ -2583,6 +2586,11 @@ mod tests {
                                 v1::RegisterNodeResponse {
                                     original_message_id: message_id,
                                     success: !reject,
+                                    reason: if reject {
+                                        reject_reason.clone()
+                                    } else {
+                                        String::new()
+                                    },
                                     ..Default::default()
                                 },
                             )),
@@ -2771,6 +2779,53 @@ mod tests {
         controller.flush_pending_notifications(clients);
         assert_eq!(id(rx.recv().await.unwrap().unwrap()), 2);
         assert_eq!(controller.inner.pending_notifications.lock().len(), 0);
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn rejection_reason_is_logged_by_the_client() {
+        let mock = MockControlPlane {
+            reject_first: usize::MAX,
+            reject_reason: "domain_name is required".to_string(),
+            ..Default::default()
+        };
+        let client_config = serve_mock(mock, "127.0.0.1:50065").await;
+        let mut client = client_control_plane("reason-client", &client_config);
+        client.run().await.unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !logs_contain("registration rejected by control plane: domain_name is required") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the rejection reason was never logged"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(logs_contain("will retry"));
+        client.stop();
+    }
+
+    #[test]
+    fn register_response_from_an_older_peer_has_no_reason() {
+        use prost::Message;
+
+        // Wire encoding of a response with only the original fields
+        // (original_message_id = "m", success = true): no reason field.
+        let old_wire = [0x0a, 0x01, b'm', 0x10, 0x01];
+        let resp = v1::RegisterNodeResponse::decode(&old_wire[..]).unwrap();
+        assert!(resp.success);
+        assert_eq!(resp.original_message_id, "m");
+        assert!(resp.reason.is_empty());
+
+        // A newer peer's reason is ignored by decoders that do not know it, and
+        // round-trips here.
+        let with_reason = v1::RegisterNodeResponse {
+            success: false,
+            reason: "domain_name is required".to_string(),
+            ..Default::default()
+        };
+        let decoded = v1::RegisterNodeResponse::decode(&with_reason.encode_to_vec()[..]).unwrap();
+        assert_eq!(decoded.reason, "domain_name is required");
     }
 
     #[tokio::test]
