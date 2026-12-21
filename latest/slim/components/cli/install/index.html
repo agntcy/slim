@@ -5290,11 +5290,12 @@
 brew<span class="w"> </span>trust<span class="w"> </span>--tap<span class="w"> </span>agntcy/slim
 brew<span class="w"> </span>install<span class="w"> </span>slimctl
 </code></pre></div>
+<p>The cask covers macOS on Apple silicon (<code>arm64</code>). There is no Intel macOS build, use <a href="#building-from-source">Building from Source</a> instead.</p>
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/agntcy/slim/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash
 </code></pre></div>
-<p>The script installs the latest release for your OS and CPU (Linux and macOS, AMD64 and ARM64). On Linux, it selects the <code>gnu</code> or <code>musl</code> build for you. It puts <code>slimctl</code> in <code>/usr/local/bin</code> when you run it as root. Otherwise, it uses <code>~/.local/bin</code>. Make sure that directory is on your <code>PATH</code>.</p>
+<p>The script installs the latest release for your OS and CPU (Linux on AMD64 and ARM64, macOS on Apple silicon). On Linux, it selects the <code>gnu</code> or <code>musl</code> build for you. It puts <code>slimctl</code> in <code>/usr/local/bin</code> when you run it as root. Otherwise, it uses <code>~/.local/bin</code>. Make sure that directory is on your <code>PATH</code>. On Intel Macs, it stops with an error, because there is no Intel macOS build.</p>
 <p>To change the install, set a variable on the <code>bash</code> side of the pipe:</p>
 <table>
 <thead>
@@ -5421,6 +5422,7 @@ cargo<span class="w"> </span>build<span class="w"> </span>-p<span class="w"> </s
 <p>Or run directly without installing:</p>
 <div class="highlight"><pre><span></span><code>cargo<span class="w"> </span>run<span class="w"> </span>--bin<span class="w"> </span>slimctl<span class="w"> </span>--<span class="w"> </span><span class="nb">help</span>
 </code></pre></div>
+<p>You can also install the published crate with <code>cargo install agntcy-slimctl</code>.</p>
 <h2 id="verify-installation">Verify Installation</h2>
 <div class="highlight"><pre><span></span><code>slimctl<span class="w"> </span>version
 </code></pre></div>
