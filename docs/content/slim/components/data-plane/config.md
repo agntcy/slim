@@ -1688,7 +1688,7 @@ The `endpoint` field can be configured as either a network address or a Unix soc
 | `tls.tls_version` | string | ❌ | `"tls1.3"` | TLS protocol version | - |
 | `http2_only` | boolean | ❌ | `true` | HTTP/2 only mode | - |
 | `max_frame_size` | integer | ❌ | `4` | HTTP/2 max frame size (MiB) | - |
-| `max_message_size` | string | ❌ | `"4MiB"` | Max gRPC message size for encoding and decoding, such as `"512KiB"` or `"8MiB"`. A plain integer is read as bytes. Maximum `"16MiB"`; larger values are rejected. | - |
+| `max_message_size` | string | ❌ | `"4MiB"` | Max message size for encoding and decoding, and the size advertised to the peer during link negotiation (the smaller of the two ends applies), such as `"512KiB"` or `"8MiB"`. A plain integer is read as bytes. Between `"64KiB"` and `"16MiB"`; other values are rejected. | - |
 | `max_concurrent_streams` | integer | ❌ | `100` | Max concurrent streams | - |
 | `read_buffer_size` | integer | ❌ | `1048576` | Read buffer (bytes) | - |
 | `write_buffer_size` | integer | ❌ | `1048576` | Write buffer (bytes) | - |
@@ -1707,6 +1707,7 @@ The `endpoint` field can be configured as either a network address or a Unix soc
 | `endpoint` | string | ✅ | - | Target endpoint (network or unix socket) | Always |
 | `origin` | string | ❌ | `null` | Origin override | - |
 | `server_name` | string | ❌ | `null` | SNI override | - |
+| `max_message_size` | string | ❌ | `"4MiB"` | Max message size for encoding and decoding, and the size advertised to the peer during link negotiation (the smaller of the two ends applies), such as `"512KiB"` or `"8MiB"`. A plain integer is read as bytes. Between `"64KiB"` and `"16MiB"`; other values are rejected. | - |
 | `tls.insecure` | boolean | ❌ | `false` | Disable TLS | - |
 | `tls.insecure_skip_verify` | boolean | ❌ | `false` | Skip server verification | - |
 | `tls.source` | TlsSource | ❌ | `none` | Client certificate | Optional (for mTLS) |

@@ -1421,7 +1421,13 @@ impl MessageProcessor {
                     };
 
                     // Make error message with optional session context using shared type
-                    let payload = crate::errors::ErrorPayload::new(err.to_string(), session_ctx);
+                    let too_large = matches!(
+                        &err,
+                        DataPathError::MessageProcessingError { source, .. }
+                            if matches!(**source, DataPathError::MessageTooLarge { .. })
+                    );
+                    let payload = crate::errors::ErrorPayload::new(err.to_string(), session_ctx)
+                        .with_message_too_large(too_large);
                     let error_message = payload.to_json_string();
 
                     // create Status error

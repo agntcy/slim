@@ -99,7 +99,7 @@ impl Connection {
         }
     }
 
-    /// Set whether strict header MAC verification applies on this connection.
+    /// Set the maximum encoded size (in bytes) of a message this node accepts.
     pub(crate) fn with_max_message_size(mut self, bytes: usize) -> Self {
         self.max_message_size = bytes;
         self
@@ -120,6 +120,7 @@ impl Connection {
         self.peer_max_message_size = Some(bytes);
     }
 
+    /// Set whether strict header MAC verification applies on this connection.
     pub(crate) fn with_require_header_mac(self, require_header_mac: bool) -> Self {
         Self {
             require_header_mac,

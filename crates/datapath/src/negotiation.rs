@@ -132,12 +132,15 @@ where
     })?;
 
     // Legacy peers do not advertise a limit: they use the tonic default.
-    // The peer's value is untrusted: never go above the maximum the config
-    // crate allows.
+    // The peer's value is untrusted: keep it within the bounds the config
+    // crate allows, so a bogus value cannot make the link unusable.
     let peer_max = payload
         .max_message_size_bytes
         .unwrap_or(slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64())
-        .min(slim_config::MAX_ALLOWED_MESSAGE_SIZE.as_u64());
+        .clamp(
+            slim_config::MIN_ALLOWED_MESSAGE_SIZE.as_u64(),
+            slim_config::MAX_ALLOWED_MESSAGE_SIZE.as_u64(),
+        );
     connection.set_peer_max_message_size(peer_max as usize);
 
     let link_id = &payload.link_id;

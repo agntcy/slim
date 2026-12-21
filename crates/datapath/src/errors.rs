@@ -144,6 +144,10 @@ pub struct ErrorPayload {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_context: Option<MessageContext>,
+    /// True when the message was rejected because it exceeds the size limit of
+    /// the link. Absent in payloads from older nodes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub message_too_large: bool,
 }
 
 impl std::fmt::Display for ErrorPayload {
@@ -168,7 +172,14 @@ impl ErrorPayload {
         Self {
             error,
             session_context,
+            message_too_large: false,
         }
+    }
+
+    /// Mark the payload as reporting a message above the link size limit.
+    pub fn with_message_too_large(mut self, message_too_large: bool) -> Self {
+        self.message_too_large = message_too_large;
+        self
     }
 
     /// Convert to JSON string for transmission

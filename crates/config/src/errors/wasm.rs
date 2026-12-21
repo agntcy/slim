@@ -16,6 +16,8 @@ pub enum ConfigError {
     MissingEndpoint,
     #[error("max_message_size {size} exceeds the maximum allowed of {max}")]
     MessageSizeTooLarge { size: ByteSize, max: ByteSize },
+    #[error("max_message_size {size} is below the minimum allowed of {min}")]
+    MessageSizeTooSmall { size: ByteSize, min: ByteSize },
     #[error("invalid endpoint scheme")]
     InvalidEndpointScheme,
     #[error("websocket transport requires endpoint scheme ws:// or wss://")]

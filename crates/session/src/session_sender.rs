@@ -473,14 +473,17 @@ impl SessionSender {
 
         // Signal success or error. Non-replying participants are marked
         // offline (in participant or moderator), so a missing ack means the peer
-        // was unreachable, not that the send failed. A failure reported by the
-        // data plane (for example a message above the size limit of the link) is
-        // a real send failure and must reach the application.
+        // was unreachable, not that the send failed. A message rejected for
+        // exceeding the size limit of the link is a real send failure and must
+        // reach the application; other data plane errors (no route, ...) keep
+        // the unreachable-peer semantics.
         if let Some(tx) = self.ack_notifiers.remove(&id) {
-            if matches!(
-                error,
-                SessionError::UnexpectedError { .. } | SessionError::SlimSendFailure { .. }
-            ) {
+            let is_failure = match &error {
+                SessionError::UnexpectedError { .. } => true,
+                SessionError::SlimSendFailure { ctx } => ctx.message_too_large,
+                _ => false,
+            };
+            if is_failure {
                 let _ = tx.send(Err(error));
             } else {
                 let _ = tx.send(Ok(()));

@@ -759,6 +759,20 @@ mod tests {
     }
 
     #[test]
+    fn test_max_message_size_below_64_kib_is_rejected() {
+        let ok = ClientConfig::with_endpoint("http://localhost:46357")
+            .with_max_message_size(ByteSize::kib(64));
+        assert!(ok.validate().is_ok());
+
+        let too_small = ClientConfig::with_endpoint("http://localhost:46357")
+            .with_max_message_size(ByteSize::kib(64) - ByteSize::b(1));
+        assert!(matches!(
+            too_small.validate(),
+            Err(ConfigError::MessageSizeTooSmall { .. })
+        ));
+    }
+
+    #[test]
     fn test_max_message_size_accepts_human_readable_sizes() {
         let parse = |v: &str| -> ClientConfig {
             serde_json::from_str(&format!(

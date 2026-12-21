@@ -59,12 +59,23 @@ pub(crate) fn default_max_message_size() -> ByteSize {
 /// Upper bound accepted for `max_message_size`.
 pub const MAX_ALLOWED_MESSAGE_SIZE: ByteSize = ByteSize::mib(16);
 
-/// Reject a `max_message_size` above [`MAX_ALLOWED_MESSAGE_SIZE`].
+/// Lower bound accepted for `max_message_size`, locally and when advertised by
+/// a peer. Keeps a misconfigured or hostile peer from making a link unusable.
+pub const MIN_ALLOWED_MESSAGE_SIZE: ByteSize = ByteSize::kib(64);
+
+/// Reject a `max_message_size` outside [`MIN_ALLOWED_MESSAGE_SIZE`] and
+/// [`MAX_ALLOWED_MESSAGE_SIZE`].
 pub(crate) fn validate_max_message_size(size: ByteSize) -> Result<(), crate::errors::ConfigError> {
     if size > MAX_ALLOWED_MESSAGE_SIZE {
         return Err(crate::errors::ConfigError::MessageSizeTooLarge {
             size,
             max: MAX_ALLOWED_MESSAGE_SIZE,
+        });
+    }
+    if size < MIN_ALLOWED_MESSAGE_SIZE {
+        return Err(crate::errors::ConfigError::MessageSizeTooSmall {
+            size,
+            min: MIN_ALLOWED_MESSAGE_SIZE,
         });
     }
     Ok(())

@@ -19,6 +19,8 @@ pub enum ConfigError {
     MissingServices,
     #[error("max_message_size {size} exceeds the maximum allowed of {max}")]
     MessageSizeTooLarge { size: ByteSize, max: ByteSize },
+    #[error("max_message_size {size} is below the minimum allowed of {min}")]
+    MessageSizeTooSmall { size: ByteSize, min: ByteSize },
     #[error("missing grpc endpoint")]
     MissingEndpoint,
 
