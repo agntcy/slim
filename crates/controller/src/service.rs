@@ -2495,6 +2495,12 @@ mod tests {
         }
     }
 
+    // Runs on the single-threaded test runtime on purpose: the notifier then runs
+    // as soon as `run()` yields, before the spawned stream task has sent
+    // RegisterNodeRequest. That is the window of the original bug, where the
+    // caller published the sender right after connecting. (Publishing the sender
+    // inside the stream task cannot be raced: nothing yields between the
+    // publish and the send.)
     #[tokio::test]
     async fn register_request_is_first_message_despite_concurrent_notifications() {
         let mock = MockControlPlane::default();
