@@ -12,6 +12,7 @@ use slim_config::server::ServerConfig;
 use slim_session::subscription_manager::SubscriptionManager;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_retry::RetryIf;
 use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
@@ -2009,32 +2010,6 @@ impl ControllerService {
         }
     }
 
-    /// Backoff ceiling after `failures` consecutive failures: exponential from
-    /// 1s, capped at 30s. Uses the shared `slim_config` exponential strategy
-    /// (1s, 2s, 4s, ...) with jitter disabled; jitter is applied in
-    /// `reconnect_delay`.
-    fn backoff_ceiling(failures: u32) -> Duration {
-        use slim_config::backoff::Strategy;
-        use slim_config::backoff::exponential::Config;
-
-        let cap = Duration::from_secs(30);
-        // The sequence has reached every cap long before this index.
-        let index = failures.min(16) as usize;
-        Config::new(2, 500, cap, usize::MAX, false)
-            .get_strategy()
-            .nth(index)
-            .unwrap_or(cap)
-    }
-
-    /// Reconnect delay: "equal jitter" over the backoff ceiling, so nodes that
-    /// lost the control plane at the same moment do not reconnect in lockstep.
-    fn reconnect_delay(failures: u32) -> Duration {
-        let ceiling = Self::backoff_ceiling(failures);
-        let half = ceiling / 2;
-        let fraction = (uuid::Uuid::new_v4().as_u128() % 1000) as u32;
-        half + half * fraction / 1000
-    }
-
     /// Spawn the task that keeps a registered session with the control plane:
     /// connect, register, process the stream, and start over (with backoff)
     /// whenever any of that fails or the stream is lost.
@@ -2058,16 +2033,18 @@ impl ControllerService {
         cancellation_token: CancellationToken,
         watch: drain::Watch,
     ) {
+        use slim_config::backoff::Strategy;
+
         let endpoint = config.endpoint.clone();
-        // Consecutive failed attempts; drives the backoff. A first attempt is
-        // immediate, and it is reset once a registered session proved stable.
-        let mut failures: u32 = 0;
+        // Consecutive registered sessions that ended before `STABLE_SESSION`.
+        let mut flaps: usize = 0;
+        // Delay before the next round; the first round starts immediately.
+        let mut delay: Option<Duration> = None;
 
         loop {
             self.clear_previous_session(&endpoint);
 
-            if failures > 0 {
-                let delay = Self::reconnect_delay(failures - 1);
+            if let Some(delay) = delay.take() {
                 info!(%endpoint, ?delay, "retrying connection to control plane");
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
@@ -2076,9 +2053,21 @@ impl ControllerService {
                 }
             }
 
+            // Connect and register, retrying with the backoff configured for
+            // this client.
             info!(%endpoint, "connecting to control plane");
             let session = tokio::select! {
-                r = self.open_and_register(&config, &cancellation_token, &watch) => r,
+                r = RetryIf::start(
+                    config.backoff.get_strategy(),
+                    || self.open_and_register(&config, &cancellation_token, &watch),
+                    |e: &RegisterError| match e {
+                        RegisterError::Retry(reason) => {
+                            error!(%endpoint, %reason, "registration failed, will retry");
+                            true
+                        }
+                        RegisterError::Shutdown | RegisterError::Unusable(_) => false,
+                    },
+                ) => r,
                 _ = cancellation_token.cancelled() => return,
                 _ = watch.clone().signaled() => return,
             };
@@ -2094,10 +2083,9 @@ impl ControllerService {
                     error!(error = %e.chain(), "control plane endpoint cannot be used, giving up");
                     return;
                 }
-                Err(RegisterError::Retry(e)) => {
-                    error!(%endpoint, %e, "registration failed, will retry");
-                    failures = failures.saturating_add(1);
-                    continue;
+                Err(RegisterError::Retry(reason)) => {
+                    error!(%endpoint, %reason, "registration failed, retry attempts exhausted, giving up");
+                    return;
                 }
             };
 
@@ -2109,20 +2097,32 @@ impl ControllerService {
             info!(%endpoint, "control plane stream closed");
 
             // Close the old stream now rather than holding it half-open for
-            // the whole backoff.
+            // the whole delay.
             drop(tx_guard);
             drop(tx);
 
             if !lost {
                 return;
             }
-            // Only a session that stayed up for a while resets the backoff, so
-            // a control plane that acks and then drops us is not hammered.
-            failures = if acked_at.elapsed() >= STABLE_SESSION {
-                1
+
+            // Wait before reconnecting, using the configured backoff. Only a
+            // session that stayed up for a while starts over from the first
+            // delay, so a control plane that acks and then drops us is not
+            // hammered.
+            let index = if acked_at.elapsed() >= STABLE_SESSION {
+                flaps = 0;
+                0
             } else {
-                failures.saturating_add(1)
+                flaps = flaps.saturating_add(1);
+                flaps - 1
             };
+            match config.backoff.get_strategy().nth(index) {
+                Some(d) => delay = Some(d),
+                None => {
+                    error!(%endpoint, "reconnect attempts exhausted, giving up");
+                    return;
+                }
+            }
         }
     }
 
@@ -2467,24 +2467,6 @@ mod tests {
     use super::*;
     use tracing_test::traced_test;
 
-    #[test]
-    fn reconnect_backoff_grows_caps_and_jitters() {
-        let c = |f| ControllerService::backoff_ceiling(f).as_secs();
-        assert_eq!(c(0), 1);
-        assert_eq!(c(3), 8);
-        assert_eq!(c(5), 30);
-        assert_eq!(c(10), 30);
-        assert_eq!(c(u32::MAX), 30);
-
-        for f in 0..12 {
-            let ceiling = ControllerService::backoff_ceiling(f);
-            for _ in 0..50 {
-                let d = ControllerService::reconnect_delay(f);
-                assert!(d >= ceiling / 2 && d <= ceiling, "{d:?} vs {ceiling:?}");
-            }
-        }
-    }
-
     async fn setup_control_planes(
         server_endpoint: &str,
         server_name: &str,
@@ -2606,6 +2588,7 @@ mod tests {
         }
         ClientConfig::with_endpoint(&format!("http://{addr}"))
             .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure())
+            .with_backoff(fast_backoff())
     }
 
     fn client_control_plane(name: &str, client_config: &ClientConfig) -> ControlPlane {
@@ -2787,6 +2770,14 @@ mod tests {
         client.stop();
     }
 
+    /// Backoff used by the tests: a short fixed interval, never giving up.
+    fn fast_backoff() -> slim_config::grpc::client::BackoffConfig {
+        slim_config::grpc::client::BackoffConfig::new_fixed_interval(
+            Duration::from_millis(50),
+            usize::MAX,
+        )
+    }
+
     /// An address nothing listens on (yet).
     fn unused_local_addr() -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2797,7 +2788,8 @@ mod tests {
     async fn client_registers_once_the_control_plane_comes_up() {
         let addr = unused_local_addr();
         let client_config = ClientConfig::with_endpoint(&format!("http://{addr}"))
-            .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure());
+            .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure())
+            .with_backoff(fast_backoff());
         let mut client = client_control_plane("late-cp-client", &client_config);
 
         // `run` must not wait for a control plane that is not there.
@@ -2852,6 +2844,39 @@ mod tests {
             .await
             .expect("client task did not stop")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_follows_the_configured_retry_limit() {
+        // Rejects every registration; the client may retry twice, then give up.
+        let mock = MockControlPlane {
+            reject_first: usize::MAX,
+            reject_reason: "no".to_string(),
+            ..Default::default()
+        };
+        let streams = mock.streams.clone();
+        let client_config = serve_mock(mock, "127.0.0.1:50066").await.with_backoff(
+            slim_config::grpc::client::BackoffConfig::new_fixed_interval(
+                Duration::from_millis(50),
+                2,
+            ),
+        );
+        let mut client = client_control_plane("limited-client", &client_config);
+        let controller = client.controller.clone();
+        client.run().await.unwrap();
+
+        let handle = controller
+            .inner
+            .stream_handles
+            .lock()
+            .remove(&client_config.endpoint)
+            .expect("client task was not tracked");
+        tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("client kept retrying past its configured limit")
+            .unwrap();
+        // The first attempt plus two retries.
+        assert_eq!(streams.lock().len(), 3);
     }
 
     #[test]
@@ -2924,7 +2949,7 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        // Give a spurious fourth attempt a chance to show up.
+        // Give a spurious fourth attempt (50ms apart) a chance to show up.
         tokio::time::sleep(Duration::from_millis(300)).await;
 
         let streams = streams.lock();
