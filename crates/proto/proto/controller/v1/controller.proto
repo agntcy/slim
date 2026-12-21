@@ -164,12 +164,6 @@ message RegisterNodeResponse {
   repeated Route routes = 4;
   // Set together with success=false. Human-readable rejection reason.
   string reason = 5;
-  // Set together with success=false when retrying with the same request cannot
-  // succeed (e.g. a malformed request). Absent/false means the failure may be
-  // transient and the node should retry with backoff, so peers that do not know
-  // this field keep the safe default. Authentication failures are not
-  // permanent: a fresh token or a recovered identity provider can fix them.
-  bool permanent = 6;
 }
 
 message DeregisterNodeRequest {

@@ -98,13 +98,8 @@ impl ControllerService for SouthboundApiService {
             {
                 Ok(r) => r,
                 Err(e) => {
-                    tracing::error!(
-                        permanent = e.permanent,
-                        "southbound: registration failed: {}",
-                        e.error
-                    );
-                    // Send an explicit rejection. `permanent` tells the node whether
-                    // retrying the same request can ever succeed.
+                    tracing::error!("southbound: registration failed: {}", e.error);
+                    // Send an explicit rejection so the node can log why and retry.
                     let rejection = ControlMessage {
                         message_id: Uuid::new_v4().to_string(),
                         payload: Some(Payload::RegisterNodeResponse(RegisterNodeResponse {
@@ -113,7 +108,6 @@ impl ControllerService for SouthboundApiService {
                             connections: vec![],
                             routes: vec![],
                             reason: e.reason.to_string(),
-                            permanent: e.permanent,
                         })),
                     };
                     let _ = tx.send(Ok(rejection));
@@ -148,26 +142,17 @@ struct RegisterFailure {
     /// Generic reason sent to the node. The node is not authenticated yet, so
     /// internal error details must not leak to it.
     reason: &'static str,
-    /// True when retrying the same request cannot succeed (a malformed
-    /// request). Everything else, including authentication failures that may
-    /// be fixed by a fresh token or a recovered identity provider, is assumed
-    /// transient.
-    permanent: bool,
 }
 
 impl RegisterFailure {
-    fn new(error: Error, reason: &'static str, permanent: bool) -> Self {
-        Self {
-            error,
-            reason,
-            permanent,
-        }
+    fn new(error: Error, reason: &'static str) -> Self {
+        Self { error, reason }
     }
 }
 
 impl From<Error> for RegisterFailure {
     fn from(error: Error) -> Self {
-        Self::new(error, "registration failed, retry later", false)
+        Self::new(error, "registration failed, retry later")
     }
 }
 
@@ -202,15 +187,14 @@ async fn receive_register(
     let reg_req = match msg.payload {
         Some(Payload::RegisterNodeRequest(r)) => r,
         other => {
-            // Not marked permanent: a retry opens a fresh stream whose first
-            // message may well be the register request.
+            // A retry opens a fresh stream whose first message may well be
+            // the register request.
             return Err(RegisterFailure::new(
                 Error::InvalidInput(format!(
                     "expected RegisterNodeRequest, got {:?}",
                     other.as_ref().map(std::mem::discriminant)
                 )),
                 "expected RegisterNodeRequest as the first message",
-                false,
             ));
         }
     };
@@ -224,7 +208,6 @@ async fn receive_register(
                 reg_req.node_id,
             )),
             "domain_name is required",
-            true,
         ));
     }
     authenticator
@@ -239,7 +222,6 @@ async fn receive_register(
                     status.message()
                 )),
                 "domain authentication failed",
-                false,
             )
         })?;
 
@@ -290,7 +272,6 @@ async fn receive_register(
             connections,
             routes,
             reason: String::new(),
-            permanent: false,
         })),
     };
     tx.send(Ok(response)).ok();

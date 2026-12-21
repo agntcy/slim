@@ -1946,7 +1946,6 @@ impl ControllerService {
             info!(%endpoint, "connected to control plane");
 
             let mut retry_connect = false;
-            let mut registration_permanent = false;
             let mut acked_at: Option<std::time::Instant> = None;
 
             let mut active_connections = Vec::new();
@@ -2022,7 +2021,6 @@ impl ControllerService {
                         "failed to obtain auth credentials, will retry"
                     );
                     retry_connect = true;
-                    registration_permanent = false;
                     break 'session;
                 }
 
@@ -2073,22 +2071,19 @@ impl ControllerService {
                                                     } else {
                                                         format!(": {}", resp.reason)
                                                     };
-                                                    return Err((
-                                                        format!("registration rejected by control plane{reason}"),
-                                                        resp.permanent,
-                                                    ));
+                                                    return Err(format!("registration rejected by control plane{reason}"));
                                                 }
                                             }
                                         }
-                                        Some(Err(_)) => return Err(("stream error waiting for registration response".to_string(), false)),
-                                        None => return Err(("stream closed before registration response".to_string(), false)),
+                                        Some(Err(_)) => return Err("stream error waiting for registration response".to_string()),
+                                        None => return Err("stream closed before registration response".to_string()),
                                     }
                                 }
                                 _ = cancellation_token.cancelled() => {
-                                    return Err((SHUTTING_DOWN.to_string(), false));
+                                    return Err(SHUTTING_DOWN.to_string());
                                 }
                                 _ = watch.clone().signaled() => {
-                                    return Err((SHUTTING_DOWN.to_string(), false));
+                                    return Err(SHUTTING_DOWN.to_string());
                                 }
                             }
                         }
@@ -2123,14 +2118,13 @@ impl ControllerService {
                                 }
                             }
                         }
-                        Ok(Err((e, _))) if e == SHUTTING_DOWN => {
+                        Ok(Err(e)) if e == SHUTTING_DOWN => {
                             debug!("registration interrupted by shutdown");
                             break 'session;
                         }
-                        Ok(Err((e, permanent))) => {
-                            error!(%e, permanent, "registration handshake failed, will retry");
+                        Ok(Err(e)) => {
+                            error!(%e, "registration handshake failed, will retry");
                             retry_connect = true;
-                            registration_permanent = permanent;
                             break 'session;
                         }
                         Err(_) => {
@@ -2231,7 +2225,7 @@ impl ControllerService {
                 // for the whole backoff.
                 drop(stream);
                 drop(tx);
-                this.reconnect_with_backoff(config, cancellation_token, registration_permanent)
+                this.reconnect_with_backoff(config, cancellation_token)
                     .await;
             }
         });
@@ -2240,15 +2234,14 @@ impl ControllerService {
     }
 
     /// Backoff ceiling after `failures` consecutive failures: exponential from
-    /// 1s, capped at 30s (5min for permanent rejections, which are unlikely to
-    /// clear on their own). Uses the shared `slim_config` exponential strategy
+    /// 1s, capped at 30s. Uses the shared `slim_config` exponential strategy
     /// (1s, 2s, 4s, ...) with jitter disabled; jitter is applied in
     /// `reconnect_delay`.
-    fn backoff_ceiling(failures: u32, permanent: bool) -> Duration {
+    fn backoff_ceiling(failures: u32) -> Duration {
         use slim_config::backoff::Strategy;
         use slim_config::backoff::exponential::Config;
 
-        let cap = Duration::from_secs(if permanent { 300 } else { 30 });
+        let cap = Duration::from_secs(30);
         // The sequence has reached every cap long before this index.
         let index = failures.min(16) as usize;
         Config::new(2, 500, cap, usize::MAX, false)
@@ -2259,8 +2252,8 @@ impl ControllerService {
 
     /// Reconnect delay: "equal jitter" over the backoff ceiling, so nodes that
     /// lost the control plane at the same moment do not reconnect in lockstep.
-    fn reconnect_delay(failures: u32, permanent: bool) -> Duration {
-        let ceiling = Self::backoff_ceiling(failures, permanent);
+    fn reconnect_delay(failures: u32) -> Duration {
+        let ceiling = Self::backoff_ceiling(failures);
         let half = ceiling / 2;
         let fraction = (uuid::Uuid::new_v4().as_u128() % 1000) as u32;
         half + half * fraction / 1000
@@ -2274,7 +2267,6 @@ impl ControllerService {
         &self,
         config: ClientConfig,
         cancellation_token: CancellationToken,
-        mut permanent: bool,
     ) {
         let Ok(watch) = self.drain_watch() else {
             return;
@@ -2287,7 +2279,7 @@ impl ControllerService {
                 *count = count.saturating_add(1);
                 current
             };
-            let delay = Self::reconnect_delay(failures, permanent);
+            let delay = Self::reconnect_delay(failures);
             info!(%config.endpoint, ?delay, "retrying connection to control plane");
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
@@ -2316,7 +2308,6 @@ impl ControllerService {
                 }
                 Err(e) => {
                     error!(error = %e.chain(), "failed to reconnect to control plane");
-                    permanent = false;
                 }
             }
         }
@@ -2512,18 +2503,17 @@ mod tests {
 
     #[test]
     fn reconnect_backoff_grows_caps_and_jitters() {
-        let c = |f, p| ControllerService::backoff_ceiling(f, p).as_secs();
-        assert_eq!(c(0, false), 1);
-        assert_eq!(c(3, false), 8);
-        assert_eq!(c(10, false), 30);
-        assert_eq!(c(u32::MAX, false), 30);
-        assert_eq!(c(5, true), 32);
-        assert_eq!(c(10, true), 300);
+        let c = |f| ControllerService::backoff_ceiling(f).as_secs();
+        assert_eq!(c(0), 1);
+        assert_eq!(c(3), 8);
+        assert_eq!(c(5), 30);
+        assert_eq!(c(10), 30);
+        assert_eq!(c(u32::MAX), 30);
 
         for f in 0..12 {
-            let ceiling = ControllerService::backoff_ceiling(f, false);
+            let ceiling = ControllerService::backoff_ceiling(f);
             for _ in 0..50 {
-                let d = ControllerService::reconnect_delay(f, false);
+                let d = ControllerService::reconnect_delay(f);
                 assert!(d >= ceiling / 2 && d <= ceiling, "{d:?} vs {ceiling:?}");
             }
         }
