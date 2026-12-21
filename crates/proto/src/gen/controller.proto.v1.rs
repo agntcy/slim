@@ -221,6 +221,9 @@ pub struct RegisterNodeResponse {
     pub connections: ::prost::alloc::vec::Vec<Connection>,
     #[prost(message, repeated, tag = "4")]
     pub routes: ::prost::alloc::vec::Vec<Route>,
+    /// Set together with success=false. Human-readable rejection reason.
+    #[prost(string, tag = "5")]
+    pub reason: ::prost::alloc::string::String,
 }
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
