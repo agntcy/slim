@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.3](https://github.com/agntcy/slim/compare/slim-controller-v0.14.2...slim-controller-v0.14.3) - 2026-12-21
+
+### Fixed
+
+- *(controller)* deliver queued notifications once a full channel drains ([#2546](https://github.com/agntcy/slim/pull/2546))
+- *(controller)* send RegisterNodeRequest before any other control message ([#2544](https://github.com/agntcy/slim/pull/2544))
+
+### Other
+
+- *(controller)* free-port mock control plane and review cleanups ([#2547](https://github.com/agntcy/slim/pull/2547))
+- *(controller)* retry control plane registration with backoff ([#2545](https://github.com/agntcy/slim/pull/2545))
+
 ## [0.14.2](https://github.com/agntcy/slim/compare/slim-controller-v0.14.1...slim-controller-v0.14.2) - 2026-12-17
 
 ### Other

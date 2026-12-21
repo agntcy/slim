@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.1](https://github.com/agntcy/slim/compare/slimctl-v3.6.0...slimctl-v3.6.1) - 2026-12-21
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [3.6.0](https://github.com/agntcy/slim/compare/slimctl-v3.5.2...slimctl-v3.6.0) - 2026-12-17
 
 ### Fixed
