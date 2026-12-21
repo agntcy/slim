@@ -2241,10 +2241,20 @@ impl ControllerService {
 
     /// Backoff ceiling after `failures` consecutive failures: exponential from
     /// 1s, capped at 30s (5min for permanent rejections, which are unlikely to
-    /// clear on their own).
+    /// clear on their own). Uses the shared `slim_config` exponential strategy
+    /// (1s, 2s, 4s, ...) with jitter disabled; jitter is applied in
+    /// `reconnect_delay`.
     fn backoff_ceiling(failures: u32, permanent: bool) -> Duration {
-        let cap = if permanent { 300 } else { 30 };
-        Duration::from_secs((1u64 << failures.min(10)).min(cap))
+        use slim_config::backoff::Strategy;
+        use slim_config::backoff::exponential::Config;
+
+        let cap = Duration::from_secs(if permanent { 300 } else { 30 });
+        // The sequence has reached every cap long before this index.
+        let index = failures.min(16) as usize;
+        Config::new(2, 500, cap, usize::MAX, false)
+            .get_strategy()
+            .nth(index)
+            .unwrap_or(cap)
     }
 
     /// Reconnect delay: "equal jitter" over the backoff ceiling, so nodes that
