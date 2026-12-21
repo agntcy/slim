@@ -3075,3 +3075,34 @@ async fn test_register_rejection_reports_reason_for_missing_domain() {
 
     stop_control_plane(cp).await;
 }
+
+/// A node that fails domain authentication gets a generic reason: it must not
+/// learn why (unknown domain, wrong secret) or see the authenticator's message.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_register_rejection_hides_domain_authentication_details() {
+    use slim_control_plane::api::proto::controller::proto::v1::{
+        RegisterNodeRequest, control_message::Payload,
+    };
+
+    init_tracing();
+    let cp = start_control_plane_api_mode().await;
+
+    let resp = southbound_register_response(
+        cp.southbound_port,
+        Payload::RegisterNodeRequest(RegisterNodeRequest {
+            node_id: "intruder".to_string(),
+            domain_name: Some("unknown-domain".to_string()),
+            credentials: "wrong-secret".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await;
+
+    assert!(!resp.success);
+    assert_eq!(resp.reason, "domain authentication failed");
+    for secret in ["unknown-domain", "wrong-secret", "intruder"] {
+        assert!(!resp.reason.contains(secret));
+    }
+
+    stop_control_plane(cp).await;
+}

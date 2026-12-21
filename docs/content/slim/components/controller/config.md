@@ -248,6 +248,8 @@ services:
             insecure: true
 ```
 
+The node connects and registers in the background: it does not wait for the Controller at startup. If the Controller is unreachable, or rejects the registration (the node logs the reason sent by the Controller), the node retries using the client's `backoff` setting, and reconnects the same way when the session is lost. A session that ends shortly after it was registered makes the next reconnect wait for the next delay of the backoff, so use an `exponential` backoff with `jitter: true` on large deployments to avoid reconnecting in lockstep. If `max_attempts` is set, the node stops trying once a round of failed registrations used all attempts and stays unregistered until it is restarted. A configuration that cannot work (empty endpoint, unknown scheme, invalid TLS settings) makes the node fail at startup instead.
+
 ## Node Connection Enforcement
 
 The `enforce_node_connection` key lets the Controller push connection parameters to all nodes at registration time. Any field set here overrides the node's local configuration; omitted fields leave the node's own settings untouched.

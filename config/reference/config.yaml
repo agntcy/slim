@@ -622,7 +622,9 @@ services:
             # The certificate reload interval. If set, the client will reload the certificate
             # every time the interval is reached.
             # reload_interval: 10s
-          # Backoff strategy configuration used to reconnect to the controller
+          # Backoff strategy used to connect and register with the controller, and to
+          # reconnect when the session is lost. With max_attempts set, the node gives up
+          # after a round of failed registrations used all of them.
           backoff:
             # this is the default type of the backoff strategy,
             type: exponential
