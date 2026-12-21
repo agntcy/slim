@@ -16,7 +16,7 @@ use tokio_retry::RetryIf;
 use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::api::proto::api::v1::control_message::Payload;
 use crate::api::proto::api::v1::controller_service_server::ControllerServiceServer;
@@ -56,6 +56,27 @@ const STABLE_SESSION: Duration = Duration::from_secs(60);
 /// Upper bound for connecting, opening the control stream and getting the
 /// registration acknowledged.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Delay used after a lost session if the backoff yields none.
+const MIN_RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+/// The same backoff without its limit on the number of attempts.
+fn unlimited_backoff(
+    backoff: &slim_config::grpc::client::BackoffConfig,
+) -> slim_config::grpc::client::BackoffConfig {
+    use slim_config::grpc::client::BackoffConfig;
+
+    match backoff.clone() {
+        BackoffConfig::Exponential(mut b) => {
+            b.max_attempts = usize::MAX;
+            BackoffConfig::Exponential(b)
+        }
+        BackoffConfig::FixedInterval(mut b) => {
+            b.max_attempts = usize::MAX;
+            BackoffConfig::FixedInterval(b)
+        }
+    }
+}
 
 /// Cap for the count of consecutive unstable sessions (only used to index the
 /// backoff strategy).
@@ -423,6 +444,12 @@ impl ControlPlane {
         let servers = self.servers.clone();
         let clients = self.clients.clone();
 
+        // Check every client configuration before starting anything, so a bad one
+        // fails `run()` cleanly instead of after other clients were started.
+        for client in &clients {
+            Self::check_client_config(client)?;
+        }
+
         // run all servers
         for server in servers {
             self.run_server(server).await?;
@@ -578,21 +605,24 @@ impl ControlPlane {
     }
 
     /// Run a client configuration.
-    /// Checks the configuration, then spawns the task that connects to the
-    /// control plane and keeps a registered session (see `run_client_loop`).
-    /// It does not wait for the connection. Fails if the client is already
-    /// running or the configuration cannot work.
-    async fn run_client(&mut self, client: ClientConfig) -> Result<(), ControllerError> {
-        // Static checks, so a configuration typo fails `run()` instead of being
-        // retried forever in the background. Failures that may go away (control
-        // plane down, certificates not written yet) are retried by the task.
-        slim_config::component::configuration::Configuration::validate(&client)?;
+    /// Spawns the task that connects to the control plane and keeps a
+    /// registered session (see `run_client_loop`). It does not wait for the
+    /// connection. Fails if the client is already running.
+    /// Static checks of a client configuration, so a typo fails `run()` instead
+    /// of being retried forever in the background. Failures that may go away
+    /// (control plane down, certificates not written yet) are retried by the
+    /// client task.
+    fn check_client_config(client: &ClientConfig) -> Result<(), ControllerError> {
+        slim_config::component::configuration::Configuration::validate(client)?;
         if client.resolved_transport() != slim_config::transport::TransportProtocol::Grpc {
             return Err(ControllerError::ConfigError(
                 slim_config::errors::ConfigError::GrpcChannelUnsupportedTransport,
             ));
         }
+        Ok(())
+    }
 
+    async fn run_client(&mut self, client: ClientConfig) -> Result<(), ControllerError> {
         if self
             .controller
             .inner
@@ -2090,7 +2120,7 @@ impl ControllerService {
                             .open_and_register(&config, &cancellation_token, &watch)
                             .await;
                         if let Err(RegisterError::Retry(reason)) = &result {
-                            error!(%endpoint, %reason, "registration attempt failed");
+                            warn!(%endpoint, %reason, "registration attempt failed");
                         }
                         result
                     },
@@ -2108,7 +2138,7 @@ impl ControllerService {
                 }
                 Err(RegisterError::Unusable(e)) => {
                     // Retrying cannot fix an unusable configuration.
-                    error!(error = %e.chain(), "control plane endpoint cannot be used, giving up");
+                    error!(%endpoint, error = %e.chain(), "control plane endpoint cannot be used, giving up");
                     return;
                 }
                 Err(RegisterError::Retry(_)) => {
@@ -2137,10 +2167,10 @@ impl ControllerService {
             // Wait before reconnecting, using the configured backoff. Only a
             // session that stayed up for a while starts over from the first
             // delay; with an exponential backoff, a control plane that acks and
-            // then drops us is therefore backed off from. This never gives up:
-            // the configured attempts only bound a round of failed
-            // registrations. If the strategy has no (or fewer) delays, the last
-            // one is used, or none.
+            // then drops us is therefore backed off from. The configured
+            // attempts bound a round of failed registrations, not this wait, so
+            // the delays are taken from the strategy without that limit: a lost
+            // session is always reconnected, and never with no delay at all.
             let index = if acked_at.elapsed() >= STABLE_SESSION {
                 flaps = 0;
                 0
@@ -2149,12 +2179,10 @@ impl ControllerService {
                 flaps - 1
             };
             delay = Some(
-                config
-                    .backoff
+                unlimited_backoff(&config.backoff)
                     .get_strategy()
-                    .take(index + 1)
-                    .last()
-                    .unwrap_or(Duration::ZERO),
+                    .nth(index)
+                    .unwrap_or(MIN_RECONNECT_DELAY),
             );
         }
     }
@@ -2936,6 +2964,39 @@ mod tests {
 
     #[tokio::test]
     async fn run_fails_for_a_client_configuration_that_cannot_work() {
+        // A bad client fails `run()` before any other client is started.
+        let good = ClientConfig::with_endpoint("http://127.0.0.1:1")
+            .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure());
+        let bad = ClientConfig::with_endpoint("foo://localhost:1");
+        let mut two_clients = ControlPlane::new(ControlPlaneSettings {
+            id: "two-clients-bad".to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients: vec![good, bad],
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: MessageProcessor::new(),
+            connection_details: vec![],
+            auth_provider: None,
+        });
+        assert!(two_clients.run().await.is_err());
+        assert!(
+            two_clients
+                .controller
+                .inner
+                .stream_handles
+                .lock()
+                .is_empty()
+        );
+        assert!(
+            two_clients
+                .controller
+                .inner
+                .cancellation_tokens
+                .read()
+                .is_empty()
+        );
+
         for endpoint in ["foo://localhost:1", "ws://localhost:1", ""] {
             let client_config = ClientConfig::with_endpoint(endpoint)
                 .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure());
@@ -3002,7 +3063,8 @@ mod tests {
     #[tokio::test]
     async fn client_reconnects_after_a_lost_session_without_retry_attempts() {
         // `max_attempts` bounds the retries of one registration round, not the
-        // number of times a lost session is re-established.
+        // number of times a lost session is re-established, and the wait after a
+        // lost session still comes from the configured interval.
         let mock = MockControlPlane {
             close_after_ack: true,
             ..Default::default()
@@ -3010,7 +3072,7 @@ mod tests {
         let opened_at = mock.opened_at.clone();
         let client_config = serve_mock(mock, "127.0.0.1:50093").await.with_backoff(
             slim_config::grpc::client::BackoffConfig::new_fixed_interval(
-                Duration::from_millis(20),
+                Duration::from_millis(100),
                 0,
             ),
         );
@@ -3019,6 +3081,10 @@ mod tests {
 
         wait_until(10, "three sessions", || opened_at.lock().len() >= 3).await;
         client.stop();
+
+        let opened = opened_at.lock().clone();
+        assert!(opened[1] - opened[0] >= Duration::from_millis(90));
+        assert!(opened[2] - opened[1] >= Duration::from_millis(90));
     }
 
     #[tokio::test]

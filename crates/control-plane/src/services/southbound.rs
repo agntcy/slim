@@ -103,7 +103,7 @@ impl ControllerService for SouthboundApiService {
                     let rejection = ControlMessage {
                         message_id: Uuid::new_v4().to_string(),
                         payload: Some(Payload::RegisterNodeResponse(RegisterNodeResponse {
-                            original_message_id: String::new(),
+                            original_message_id: e.request_message_id,
                             success: false,
                             connections: vec![],
                             routes: vec![],
@@ -142,11 +142,22 @@ struct RegisterFailure {
     /// Generic reason sent to the node. The node is not authenticated yet, so
     /// internal error details must not leak to it.
     reason: &'static str,
+    /// Id of the request being rejected, when one was received.
+    request_message_id: String,
 }
 
 impl RegisterFailure {
     fn new(error: Error, reason: &'static str) -> Self {
-        Self { error, reason }
+        Self {
+            error,
+            reason,
+            request_message_id: String::new(),
+        }
+    }
+
+    fn for_request(mut self, request_message_id: &str) -> Self {
+        self.request_message_id = request_message_id.to_string();
+        self
     }
 }
 
@@ -187,15 +198,16 @@ async fn receive_register(
     let reg_req = match msg.payload {
         Some(Payload::RegisterNodeRequest(r)) => r,
         other => {
-            // A retry opens a fresh stream whose first message may well be
-            // the register request.
+            // Not permanent: the node retries on a fresh stream, whose first
+            // message may well be the register request.
             return Err(RegisterFailure::new(
                 Error::InvalidInput(format!(
                     "expected RegisterNodeRequest, got {:?}",
                     other.as_ref().map(std::mem::discriminant)
                 )),
                 "expected RegisterNodeRequest as the first message",
-            ));
+            )
+            .for_request(&request_message_id));
         }
     };
 
@@ -208,7 +220,8 @@ async fn receive_register(
                 reg_req.node_id,
             )),
             "domain_name is required",
-        ));
+        )
+        .for_request(&request_message_id));
     }
     authenticator
         .verify_domain_membership(&reg_req.credentials, claimed_domain, &reg_req.node_id)
@@ -223,6 +236,7 @@ async fn receive_register(
                 )),
                 "domain authentication failed",
             )
+            .for_request(&request_message_id)
         })?;
 
     let mut node_id = reg_req.node_id.clone();

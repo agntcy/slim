@@ -3070,6 +3070,7 @@ async fn test_register_rejection_reports_reason_for_missing_domain() {
     .await;
 
     assert!(!resp.success);
+    assert_eq!(resp.original_message_id, "test-message");
     assert_eq!(resp.reason, "domain_name is required");
     assert!(!resp.reason.contains("no-domain-node"));
 

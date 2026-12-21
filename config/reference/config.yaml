@@ -623,16 +623,18 @@ services:
             # every time the interval is reached.
             # reload_interval: 10s
           # Backoff strategy used to connect and register with the controller, and to
-          # reconnect when the session is lost. With max_attempts set, the node gives up
-          # after a round of failed registrations used all of them.
+          # reconnect when the session is lost. If not set, the default is a fixed
+          # interval of 2s, without jitter, retried forever (type: fixed_interval,
+          # interval: 2s). With max_attempts set, the node gives up after a round of
+          # failed registrations used all of them. On large deployments use an
+          # exponential backoff with jitter, as below, so nodes do not retry in lockstep.
           backoff:
-            # this is the default type of the backoff strategy,
             type: exponential
             # the reconnection base delay in milliseconds
             base: 500
             # the reconnection factor determines how fast the delay increases
             factor: 1
-            # the maximum delay between reconnection attempts in milliseconds
-            max_delay: 1500
+            # the maximum delay between reconnection attempts
+            max_delay: 30s
             # whether to apply jitter to the backoff delay
             jitter: true
