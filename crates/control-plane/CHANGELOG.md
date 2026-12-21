@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.1](https://github.com/agntcy/slim/compare/slim-control-plane-v3.6.0...slim-control-plane-v3.6.1) - 2026-12-21
+
+### Other
+
+- *(controller)* retry control plane registration with backoff ([#2545](https://github.com/agntcy/slim/pull/2545))
+
 ## [3.6.0](https://github.com/agntcy/slim/compare/slim-control-plane-v3.5.2...slim-control-plane-v3.6.0) - 2026-12-17
 
 ### Other
