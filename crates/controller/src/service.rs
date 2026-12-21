@@ -55,10 +55,15 @@ const STABLE_SESSION: Duration = Duration::from_secs(60);
 
 /// Upper bound for connecting, opening the control stream and getting the
 /// registration acknowledged.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+const HANDSHAKE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(30)
+};
 
-/// Delay used after a lost session if the backoff yields none.
-const MIN_RECONNECT_DELAY: Duration = Duration::from_secs(1);
+/// Lower bound for the wait after a lost session, so a backoff with a zero
+/// delay cannot make the client reconnect in a tight loop.
+const MIN_RECONNECT_DELAY: Duration = Duration::from_millis(100);
 
 /// The same backoff without its limit on the number of attempts.
 fn unlimited_backoff(
@@ -446,8 +451,14 @@ impl ControlPlane {
 
         // Check every client configuration before starting anything, so a bad one
         // fails `run()` cleanly instead of after other clients were started.
+        let mut endpoints = std::collections::HashSet::new();
         for client in &clients {
             Self::check_client_config(client)?;
+            if !endpoints.insert(client.endpoint.as_str()) {
+                return Err(ControllerError::ClientAlreadyRunning(
+                    client.endpoint.clone(),
+                ));
+            }
         }
 
         // run all servers
@@ -604,10 +615,6 @@ impl ControlPlane {
         }
     }
 
-    /// Run a client configuration.
-    /// Spawns the task that connects to the control plane and keeps a
-    /// registered session (see `run_client_loop`). It does not wait for the
-    /// connection. Fails if the client is already running.
     /// Static checks of a client configuration, so a typo fails `run()` instead
     /// of being retried forever in the background. Failures that may go away
     /// (control plane down, certificates not written yet) are retried by the
@@ -622,6 +629,10 @@ impl ControlPlane {
         Ok(())
     }
 
+    /// Run a client configuration.
+    /// Spawns the task that connects to the control plane and keeps a
+    /// registered session (see `run_client_loop`). It does not wait for the
+    /// connection. Fails if the client is already running.
     async fn run_client(&mut self, client: ClientConfig) -> Result<(), ControllerError> {
         if self
             .controller
@@ -2170,7 +2181,8 @@ impl ControllerService {
             // then drops us is therefore backed off from. The configured
             // attempts bound a round of failed registrations, not this wait, so
             // the delays are taken from the strategy without that limit: a lost
-            // session is always reconnected, and never with no delay at all.
+            // session is always reconnected, and never faster than
+            // `MIN_RECONNECT_DELAY`.
             let index = if acked_at.elapsed() >= STABLE_SESSION {
                 flaps = 0;
                 0
@@ -2182,7 +2194,8 @@ impl ControllerService {
                 unlimited_backoff(&config.backoff)
                     .get_strategy()
                     .nth(index)
-                    .unwrap_or(MIN_RECONNECT_DELAY),
+                    .unwrap_or(MIN_RECONNECT_DELAY)
+                    .max(MIN_RECONNECT_DELAY),
             );
         }
     }
@@ -2586,6 +2599,8 @@ mod tests {
         reject_reason: String,
         /// Close the stream right after acknowledging a registration.
         close_after_ack: bool,
+        /// Read registrations but never answer them.
+        never_ack: bool,
         /// When each stream was opened.
         opened_at: Arc<parking_lot::Mutex<Vec<std::time::Instant>>>,
     }
@@ -2606,6 +2621,7 @@ mod tests {
                 streams.len() - 1
             };
             let close_after_ack = self.close_after_ack;
+            let never_ack = self.never_ack;
             let reject = index < self.reject_first;
             let reject_reason = self.reject_reason.clone();
             let streams = self.streams.clone();
@@ -2617,7 +2633,7 @@ mod tests {
                     let is_register = matches!(msg.payload, Some(Payload::RegisterNodeRequest(_)));
                     let message_id = msg.message_id.clone();
                     streams.lock()[index].push(msg);
-                    if is_register {
+                    if is_register && !never_ack {
                         let resp = ControlMessage {
                             message_id: uuid::Uuid::new_v4().to_string(),
                             payload: Some(Payload::RegisterNodeResponse(
@@ -2951,6 +2967,81 @@ mod tests {
             .unwrap();
         // The first attempt plus two retries.
         assert_eq!(streams.lock().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn handshake_times_out_when_the_control_plane_never_answers() {
+        // Accepts the stream and reads the registration but never acks it: the
+        // client must give up on that attempt and try again.
+        let mock = MockControlPlane {
+            never_ack: true,
+            ..Default::default()
+        };
+        let streams = mock.streams.clone();
+        let addr = unused_local_addr();
+        let client_config = serve_mock(mock, &addr).await;
+        let mut client = client_control_plane("silent-cp-client", &client_config);
+        client.run().await.unwrap();
+
+        wait_until(10, "second attempt after the handshake timeout", || {
+            streams.lock().len() >= 2
+        })
+        .await;
+        client.stop();
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_a_client_that_waits_to_reconnect() {
+        // The control plane drops the stream after the ack; the long fixed
+        // backoff then keeps the client in its reconnect delay.
+        let mock = MockControlPlane {
+            close_after_ack: true,
+            ..Default::default()
+        };
+        let streams = mock.streams.clone();
+        let addr = unused_local_addr();
+        let client_config = serve_mock(mock, &addr).await.with_backoff(
+            slim_config::grpc::client::BackoffConfig::new_fixed_interval(
+                Duration::from_secs(3600),
+                usize::MAX,
+            ),
+        );
+        let mut client = client_control_plane("waiting-client", &client_config);
+        let controller = client.controller.clone();
+        client.run().await.unwrap();
+
+        wait_until(10, "first registration", || !streams.lock().is_empty()).await;
+        // Let the client notice the closed stream and start waiting.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        client.stop();
+
+        let handle = controller
+            .inner
+            .stream_handles
+            .lock()
+            .remove(&client_config.endpoint)
+            .expect("client task was not tracked");
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("client kept waiting for the reconnect delay after stop")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_rejects_two_clients_for_the_same_endpoint_before_starting() {
+        let addr = unused_local_addr();
+        let client_config = ClientConfig::with_endpoint(&format!("http://{addr}"))
+            .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure());
+        let mut client = client_control_plane("duplicate-client", &client_config)
+            .with_clients(vec![client_config.clone(), client_config.clone()]);
+        let controller = client.controller.clone();
+
+        assert!(matches!(
+            client.run().await,
+            Err(ControllerError::ClientAlreadyRunning(_))
+        ));
+        assert!(controller.inner.cancellation_tokens.read().is_empty());
+        assert!(controller.inner.stream_handles.lock().is_empty());
     }
 
     /// Wait until `cond` holds, failing the test after `secs` seconds.

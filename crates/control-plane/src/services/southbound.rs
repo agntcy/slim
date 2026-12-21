@@ -198,8 +198,6 @@ async fn receive_register(
     let reg_req = match msg.payload {
         Some(Payload::RegisterNodeRequest(r)) => r,
         other => {
-            // Not permanent: the node retries on a fresh stream, whose first
-            // message may well be the register request.
             return Err(RegisterFailure::new(
                 Error::InvalidInput(format!(
                     "expected RegisterNodeRequest, got {:?}",
@@ -267,7 +265,8 @@ async fn receive_register(
             created_at: std::time::SystemTime::now(),
             last_updated: std::time::SystemTime::now(),
         })
-        .await?;
+        .await
+        .map_err(|e| RegisterFailure::from(e).for_request(&request_message_id))?;
 
     let stream_epoch = cmd_handler.add_stream(&node_id, tx.clone()).await;
 

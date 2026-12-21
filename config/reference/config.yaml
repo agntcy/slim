@@ -630,10 +630,10 @@ services:
           # exponential backoff with jitter, as below, so nodes do not retry in lockstep.
           backoff:
             type: exponential
-            # the reconnection base delay in milliseconds
-            base: 500
-            # the reconnection factor determines how fast the delay increases
-            factor: 1
+            # The delay before the n-th retry is factor * base^n milliseconds
+            # (capped by max_delay), so base 2 and factor 1000 wait 2s, 4s, 8s, ...
+            base: 2
+            factor: 1000
             # the maximum delay between reconnection attempts
             max_delay: 30s
             # whether to apply jitter to the backoff delay

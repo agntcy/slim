@@ -2533,6 +2533,14 @@ async fn test_link_spire_auth_outbound_without_mock_workload_api() {
 
 /// Start a control plane in API mode with shared_secret auth (empty initial secrets).
 async fn start_control_plane_api_mode() -> TestControlPlane {
+    start_control_plane_api_mode_with_secrets(std::collections::HashMap::new()).await
+}
+
+/// Like `start_control_plane_api_mode`, with shared secrets configured for the
+/// given domains.
+async fn start_control_plane_api_mode_with_secrets(
+    secrets: std::collections::HashMap<String, String>,
+) -> TestControlPlane {
     let permit = CP_TEST_SLOTS
         .clone()
         .acquire_owned()
@@ -2554,9 +2562,7 @@ async fn start_control_plane_api_mode() -> TestControlPlane {
         reconciler: test_reconciler_config(),
         topology: TopologySettings {
             config: TopologyConfig::ApiManaged,
-            auth: Some(RegistrationAuthConfig::SharedSecret {
-                secrets: std::collections::HashMap::new(),
-            }),
+            auth: Some(RegistrationAuthConfig::SharedSecret { secrets }),
         },
         ..Default::default()
     };
@@ -3040,6 +3046,7 @@ async fn test_register_rejection_reports_reason_for_wrong_first_message() {
     .await;
 
     assert!(!resp.success);
+    assert_eq!(resp.original_message_id, "test-message");
     assert_eq!(
         resp.reason,
         "expected RegisterNodeRequest as the first message"
@@ -3086,23 +3093,32 @@ async fn test_register_rejection_hides_domain_authentication_details() {
     };
 
     init_tracing();
-    let cp = start_control_plane_api_mode().await;
+    let secrets = std::collections::HashMap::from([(
+        "known-domain".to_string(),
+        "0123456789abcdef0123456789abcdef".to_string(),
+    )]);
+    let cp = start_control_plane_api_mode_with_secrets(secrets).await;
 
-    let resp = southbound_register_response(
-        cp.southbound_port,
-        Payload::RegisterNodeRequest(RegisterNodeRequest {
-            node_id: "intruder".to_string(),
-            domain_name: Some("unknown-domain".to_string()),
-            credentials: "wrong-secret".to_string(),
-            ..Default::default()
-        }),
-    )
-    .await;
+    // An unknown domain and a wrong secret for a known domain are rejected the
+    // same way.
+    for domain in ["unknown-domain", "known-domain"] {
+        let resp = southbound_register_response(
+            cp.southbound_port,
+            Payload::RegisterNodeRequest(RegisterNodeRequest {
+                node_id: "intruder".to_string(),
+                domain_name: Some(domain.to_string()),
+                credentials: "wrong-secret".to_string(),
+                ..Default::default()
+            }),
+        )
+        .await;
 
-    assert!(!resp.success);
-    assert_eq!(resp.reason, "domain authentication failed");
-    for secret in ["unknown-domain", "wrong-secret", "intruder"] {
-        assert!(!resp.reason.contains(secret));
+        assert!(!resp.success, "domain {domain}");
+        assert_eq!(resp.original_message_id, "test-message", "domain {domain}");
+        assert_eq!(
+            resp.reason, "domain authentication failed",
+            "domain {domain}"
+        );
     }
 
     stop_control_plane(cp).await;
