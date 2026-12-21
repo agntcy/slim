@@ -2831,11 +2831,11 @@ mod tests {
     }
 
     // Runs on the single-threaded test runtime on purpose: the notifier then runs
-    // as soon as `run()` yields, before the spawned stream task has sent
-    // RegisterNodeRequest. That is the window of the original bug, where the
-    // caller published the sender right after connecting. (Publishing the sender
-    // inside the stream task cannot be raced: nothing yields between the
-    // publish and the send.)
+    // as soon as `run()` yields, before the client task has registered. That is
+    // the window of the original bug, where the sender was published right after
+    // connecting, before RegisterNodeRequest was sent. The sender is now only
+    // published once the registration is acknowledged, so notifications queue up
+    // until then and RegisterNodeRequest must stay the first message.
     #[tokio::test]
     async fn register_request_is_first_message_despite_concurrent_notifications() {
         let mock = MockControlPlane::default();
@@ -3380,8 +3380,7 @@ mod tests {
             ..Default::default()
         };
         let streams = mock.streams.clone();
-        let addr = unused_local_addr();
-        let client_config = serve_mock(mock, &addr).await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("silent-cp-client", &client_config);
         client.run().await.unwrap();
 
@@ -3401,8 +3400,7 @@ mod tests {
             ..Default::default()
         };
         let streams = mock.streams.clone();
-        let addr = unused_local_addr();
-        let client_config = serve_mock(mock, &addr).await.with_backoff(
+        let client_config = serve_mock(mock).await.with_backoff(
             slim_config::grpc::client::BackoffConfig::new_fixed_interval(
                 Duration::from_secs(3600),
                 usize::MAX,
@@ -3590,7 +3588,7 @@ mod tests {
             ..Default::default()
         };
         let opened_at = mock.opened_at.clone();
-        let client_config = serve_mock(mock, &unused_local_addr()).await.with_backoff(
+        let client_config = serve_mock(mock).await.with_backoff(
             slim_config::grpc::client::BackoffConfig::new_fixed_interval(
                 Duration::from_millis(0),
                 usize::MAX,
@@ -3614,7 +3612,7 @@ mod tests {
             ..Default::default()
         };
         let opened_at = mock.opened_at.clone();
-        let client_config = serve_mock(mock, &unused_local_addr()).await.with_backoff(
+        let client_config = serve_mock(mock).await.with_backoff(
             slim_config::grpc::client::BackoffConfig::new_fixed_interval(
                 Duration::from_millis(0),
                 usize::MAX,
