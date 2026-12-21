@@ -346,6 +346,7 @@ impl From<ClientConfig> for CoreClientConfig {
                 .request_timeout
                 .map(Into::into)
                 .unwrap_or(core_defaults.request_timeout),
+            max_message_size: core_defaults.max_message_size,
             buffer_size: config.buffer_size.map(|s| s as usize),
             headers: config.headers.unwrap_or(core_defaults.headers),
             auth: config.auth.map(Into::into).unwrap_or(core_defaults.auth),

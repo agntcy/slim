@@ -93,6 +93,7 @@ where
             conn_type_to_link(params.connection_type),
             params.node_id,
             params.deployment_name,
+            Some(connection.local_max_message_size() as u64),
         );
 
         connection.send(negotiation_msg).await.map_err(|e| {
@@ -129,6 +130,18 @@ where
     let payload = msg.get_link_negotiation_payload().ok_or_else(|| {
         DataPathError::NegotiationError("missing link negotiation payload".to_string())
     })?;
+
+    // Legacy peers do not advertise a limit: they use the tonic default.
+    // The peer's value is untrusted: keep it within the bounds the config
+    // crate allows, so a bogus value cannot make the link unusable.
+    let peer_max = payload
+        .max_message_size_bytes
+        .unwrap_or(slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64())
+        .clamp(
+            slim_config::MIN_ALLOWED_MESSAGE_SIZE.as_u64(),
+            slim_config::MAX_ALLOWED_MESSAGE_SIZE.as_u64(),
+        );
+    connection.set_peer_max_message_size(peer_max as usize);
 
     let link_id = &payload.link_id;
     let remote_version = &payload.slim_version;
@@ -348,6 +361,8 @@ where
             reply_conn_type,
             params.node_id,
             params.deployment_name,
+            // The agreed limit, so both ends adopt the same value.
+            Some(connection.max_message_size() as u64),
         );
         connection.send(reply).await.map_err(|e| {
             DataPathError::NegotiationError(format!(

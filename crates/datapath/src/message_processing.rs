@@ -245,7 +245,11 @@ impl MessageProcessor {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    async fn handle_websocket_accepted(&self, accepted: AcceptedWebSocketConnection) {
+    async fn handle_websocket_accepted(
+        &self,
+        accepted: AcceptedWebSocketConnection,
+        max_message_size: usize,
+    ) {
         let cancellation_token = CancellationToken::new();
         let streams =
             websocket::spawn_transport_tasks(accepted.websocket, cancellation_token.clone());
@@ -254,6 +258,7 @@ impl MessageProcessor {
             .with_remote_addr(accepted.remote_addr)
             .with_local_addr(accepted.local_addr)
             .with_require_header_mac(self.internal.server_require_header_mac)
+            .with_max_message_size(max_message_size)
             .with_cancellation_token(Some(cancellation_token.clone()));
 
         debug!(
@@ -334,6 +339,21 @@ impl MessageProcessor {
 
     pub(crate) fn remote_sync(&self) -> &RemoteSync {
         &self.internal.remote_sync
+    }
+
+    /// Returns `(size, max)` when `message`, received on `conn_index`, is larger
+    /// than the message size agreed on the link during negotiation.
+    pub(crate) fn exceeds_negotiated_limit(
+        &self,
+        conn_index: u64,
+        message: &Message,
+    ) -> Option<(usize, usize)> {
+        let max = self
+            .forwarder()
+            .get_connection(conn_index)?
+            .max_message_size();
+        let size = prost::Message::encoded_len(message);
+        (size > max).then_some((size, max))
     }
 
     /// Verify SLIM header MAC for inter-node traffic only (local app connections skip this).
@@ -441,7 +461,10 @@ impl MessageProcessor {
             TransportChannel::Grpc(never) => match never {},
             #[cfg(not(target_arch = "wasm32"))]
             TransportChannel::Grpc(grpc_channel) => {
-                let mut client = DataPlaneServiceClient::new(grpc_channel);
+                let max_message_size = client_config.max_message_size.as_u64() as usize;
+                let mut client = DataPlaneServiceClient::new(grpc_channel)
+                    .max_decoding_message_size(max_message_size)
+                    .max_encoding_message_size(max_message_size);
                 let (tx, rx) = mpsc::channel(128);
                 let stream = client
                     .open_channel(Request::new(ReceiverStream::new(rx)))
@@ -544,6 +567,7 @@ impl MessageProcessor {
             .with_remote_addr(remote)
             .with_config_data(Some(client_config.clone()))
             .with_require_header_mac(client_config.require_header_mac)
+            .with_max_message_size(client_config.max_message_size.as_u64() as usize)
             .with_cancellation_token(Some(cancellation_token.clone()));
         if let Some(link_id) = link_id {
             connection = connection.with_link_id(link_id);
@@ -734,6 +758,21 @@ impl MessageProcessor {
                     && matches!(conn.connection_type(), ConnType::Local)
                 {
                     msg.get_slim_header_mut().header_mac = None;
+                }
+
+                // The gRPC codec rejects oversized messages only at encode/decode
+                // time, after the message left this channel, so neither the
+                // session nor the app would ever learn about it. Check here and
+                // return the message so the error reaches the session layer.
+                if !conn.connection_type().is_local() {
+                    let size = prost::Message::encoded_len(&msg);
+                    let max = conn.max_message_size();
+                    if size > max {
+                        return Err(DataPathError::MessageProcessingError {
+                            source: Box::new(DataPathError::MessageTooLarge { size, max }),
+                            msg: Box::new(msg),
+                        });
+                    }
                 }
 
                 match conn.channel() {
@@ -1382,7 +1421,13 @@ impl MessageProcessor {
                     };
 
                     // Make error message with optional session context using shared type
-                    let payload = crate::errors::ErrorPayload::new(err.to_string(), session_ctx);
+                    let too_large = matches!(
+                        &err,
+                        DataPathError::MessageProcessingError { source, .. }
+                            if matches!(**source, DataPathError::MessageTooLarge { .. })
+                    );
+                    let payload = crate::errors::ErrorPayload::new(err.to_string(), session_ctx)
+                        .with_message_too_large(too_large);
                     let error_message = payload.to_json_string();
 
                     // create Status error
@@ -1753,6 +1798,16 @@ impl MessageProcessor {
                                 match result {
                                     Ok(msg) => {
                                         if !is_local
+                                            && let Some((size, max)) = self_clone
+                                                .exceeds_negotiated_limit(conn_index, &msg)
+                                        {
+                                            warn!(
+                                                %conn_index, size, max,
+                                                "dropping message above the negotiated max_message_size",
+                                            );
+                                            continue;
+                                        }
+                                        if !is_local
                                             && !msg.is_link()
                                             && !msg.is_subscription_ack()
                                             && let Err(e) = self_clone
@@ -2006,20 +2061,58 @@ impl MessageProcessor {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ServerHandler for MessageProcessor {
-    fn grpc_routes(&self) -> Option<tonic::service::Routes> {
-        let svc = DataPlaneServiceServer::from_arc(Arc::new(self.clone()));
+    fn grpc_routes(&self, config: &ServerConfig) -> Option<tonic::service::Routes> {
+        let max_message_size = config.max_message_size.as_u64() as usize;
+        let svc = DataPlaneServiceServer::new(GrpcDataPlane {
+            processor: self.clone(),
+            max_message_size,
+        })
+        .max_decoding_message_size(max_message_size)
+        .max_encoding_message_size(max_message_size);
         Some(tonic::service::Routes::new(svc))
     }
 
-    fn on_websocket_accepted(&self) -> Option<websocket_server::OnAcceptedWebSocket> {
+    fn on_websocket_accepted(
+        &self,
+        config: &ServerConfig,
+    ) -> Option<websocket_server::OnAcceptedWebSocket> {
         let processor = self.clone();
+        let max_message_size = config.max_message_size.as_u64() as usize;
         Some(Arc::new(move |accepted| {
             let processor = processor.clone();
-            Box::pin(async move { processor.handle_websocket_accepted(accepted).await })
+            Box::pin(async move {
+                processor
+                    .handle_websocket_accepted(accepted, max_message_size)
+                    .await
+            })
         }))
     }
 }
 
+/// gRPC data plane service of a single server: the processor plus the settings
+/// of the server the connections are accepted on.
+#[cfg(not(target_arch = "wasm32"))]
+struct GrpcDataPlane {
+    processor: MessageProcessor,
+    max_message_size: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tonic::async_trait]
+impl DataPlaneService for GrpcDataPlane {
+    type OpenChannelStream = Pin<Box<dyn Stream<Item = Result<Message, Status>> + Send + 'static>>;
+
+    async fn open_channel(
+        &self,
+        request: Request<tonic::Streaming<Message>>,
+    ) -> Result<Response<Self::OpenChannelStream>, Status> {
+        self.processor
+            .accept_grpc_channel(request, self.max_message_size)
+    }
+}
+
+/// Serving the processor directly (without a [`ServerConfig`]) uses the default
+/// message size limit. [`ServerHandler::grpc_routes`] applies the one of the server.
 #[cfg(not(target_arch = "wasm32"))]
 #[tonic::async_trait]
 impl DataPlaneService for MessageProcessor {
@@ -2029,6 +2122,20 @@ impl DataPlaneService for MessageProcessor {
         &self,
         request: Request<tonic::Streaming<Message>>,
     ) -> Result<Response<Self::OpenChannelStream>, Status> {
+        self.accept_grpc_channel(
+            request,
+            slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64() as usize,
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl MessageProcessor {
+    fn accept_grpc_channel(
+        &self,
+        request: Request<tonic::Streaming<Message>>,
+        max_message_size: usize,
+    ) -> Result<Response<<GrpcDataPlane as DataPlaneService>::OpenChannelStream>, Status> {
         let remote_addr = request.remote_addr();
         let local_addr = request.local_addr();
 
@@ -2038,7 +2145,8 @@ impl DataPlaneService for MessageProcessor {
         let connection = Connection::new(ConnType::Remote, Channel::Server(tx))
             .with_remote_addr(remote_addr)
             .with_local_addr(local_addr)
-            .with_require_header_mac(self.internal.server_require_header_mac);
+            .with_require_header_mac(self.internal.server_require_header_mac)
+            .with_max_message_size(max_message_size);
 
         debug!(
             remote = ?connection.remote_addr(),
@@ -2064,9 +2172,7 @@ impl DataPlaneService for MessageProcessor {
         })?;
 
         let out_stream = ReceiverStream::new(rx);
-        Ok(Response::new(
-            Box::pin(out_stream) as Self::OpenChannelStream
-        ))
+        Ok(Response::new(Box::pin(out_stream)))
     }
 }
 
@@ -2205,6 +2311,7 @@ mod tests {
             connection_type: 0,
             node_id: String::new(),
             deployment_name: String::new(),
+            max_message_size_bytes: None,
         };
         // Unknown connection: handler returns Ok without panic.
         assert!(
@@ -2262,6 +2369,162 @@ mod tests {
             .application_payload("text/plain", b"hello".to_vec())
             .build_publish()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn oversized_message_to_remote_conn_fails_with_message_context() {
+        let processor = MessageProcessor::new();
+        let (conn, mut rx) = make_server_conn_of_type(&processor, ConnType::Remote);
+        let max = slim_config::DEFAULT_MAX_MESSAGE_SIZE.as_u64() as usize;
+
+        let msg = Message::builder()
+            .source(ProtoName::from_strings(["org", "ns", "source"]))
+            .destination(ProtoName::from_strings(["org", "ns", "dst"]))
+            .application_payload("text/plain", vec![0u8; max + 1])
+            .build_publish()
+            .unwrap();
+
+        match processor.send_msg(msg, conn).await {
+            Err(DataPathError::MessageProcessingError { source, msg }) => {
+                assert!(matches!(
+                    source.as_ref(),
+                    DataPathError::MessageTooLarge { .. }
+                ));
+                // the original message is returned so the session can be identified
+                assert!(msg.is_publish());
+            }
+            other => panic!("expected MessageTooLarge, got {other:?}"),
+        }
+        assert!(rx.try_recv().is_err(), "oversized message must not be sent");
+    }
+
+    #[tokio::test]
+    async fn message_size_limit_follows_connection_config() {
+        let processor = MessageProcessor::new();
+        let (tx, mut rx) = mpsc::channel(16);
+        let conn = Connection::new(ConnType::Remote, Channel::Server(tx))
+            .with_max_message_size(1024 * 1024);
+        let conn_id = processor
+            .forwarder()
+            .on_connection_established(conn, None)
+            .unwrap();
+
+        let make = |len: usize| {
+            Message::builder()
+                .source(ProtoName::from_strings(["org", "ns", "source"]))
+                .destination(ProtoName::from_strings(["org", "ns", "dst"]))
+                .application_payload("text/plain", vec![0u8; len])
+                .build_publish()
+                .unwrap()
+        };
+
+        // 2 MiB is above the 1 MiB limit but below the 4 MiB default.
+        assert!(matches!(
+            processor.send_msg(make(2 * 1024 * 1024), conn_id).await,
+            Err(DataPathError::MessageProcessingError { .. })
+        ));
+        processor.send_msg(make(1024), conn_id).await.unwrap();
+        assert!(rx.try_recv().is_ok());
+    }
+
+    async fn negotiate_as_server(peer_limit: Option<u64>, local: usize) -> (Connection, Message) {
+        let (tx, mut reply_rx) = mpsc::channel(4);
+        let mut connection =
+            Connection::new(ConnType::Remote, Channel::Server(tx)).with_max_message_size(local);
+        let request = Message::builder().build_link_negotiation(
+            uuid::Uuid::new_v4().to_string(),
+            "1.0.0",
+            false,
+            None,
+            None,
+            crate::api::proto::dataplane::v1::LinkConnectionType::Remote,
+            "peer-node",
+            "",
+            peer_limit,
+        );
+        let mut stream = tokio_stream::iter(vec![Ok::<_, Status>(request)]);
+        let params = crate::negotiation::NegotiationParams {
+            node_id: "node",
+            deployment_name: "",
+            connection_type: ConnType::Remote,
+            enforce_pqc: false,
+        };
+        crate::negotiation::run_negotiation(&mut connection, &mut stream, &params)
+            .await
+            .unwrap();
+        let reply = reply_rx.recv().await.unwrap().unwrap();
+        (connection, reply)
+    }
+
+    #[tokio::test]
+    async fn negotiation_uses_smaller_of_local_and_peer_limit() {
+        let mib = 1024 * 1024;
+        let (conn, reply) = negotiate_as_server(Some(2 * mib as u64), 8 * mib).await;
+        assert_eq!(conn.max_message_size(), 2 * mib);
+        // the reply carries the agreed limit, so both ends use the same value
+        assert_eq!(
+            reply
+                .get_link_negotiation_payload()
+                .unwrap()
+                .max_message_size_bytes,
+            Some(2 * mib as u64)
+        );
+
+        let (conn, _) = negotiate_as_server(Some(16 * mib as u64), 8 * mib).await;
+        assert_eq!(conn.max_message_size(), 8 * mib);
+    }
+
+    #[tokio::test]
+    async fn negotiation_caps_peer_limit_to_the_maximum_allowed() {
+        // The peer advertises more than the maximum the config crate allows,
+        // and the local limit is also above it (set without validation).
+        let max = slim_config::MAX_ALLOWED_MESSAGE_SIZE.as_u64() as usize;
+        let (conn, _) = negotiate_as_server(Some(u64::MAX), usize::MAX).await;
+        assert_eq!(conn.max_message_size(), max);
+    }
+
+    #[tokio::test]
+    async fn negotiation_assumes_default_limit_for_legacy_peer() {
+        // A legacy peer does not send the field: assume the 4 MiB tonic default.
+        let (conn, _) = negotiate_as_server(None, 16 * 1024 * 1024).await;
+        assert_eq!(conn.max_message_size(), 4 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn inbound_message_above_the_agreed_limit_is_detected() {
+        let processor = MessageProcessor::new();
+        let (tx, _rx) = mpsc::channel(16);
+        let conn = Connection::new(ConnType::Remote, Channel::Server(tx))
+            .with_max_message_size(1024 * 1024);
+        let conn_id = processor
+            .forwarder()
+            .on_connection_established(conn, None)
+            .unwrap();
+
+        let make = |len: usize| {
+            Message::builder()
+                .source(ProtoName::from_strings(["org", "ns", "source"]))
+                .destination(ProtoName::from_strings(["org", "ns", "dst"]))
+                .application_payload("text/plain", vec![0u8; len])
+                .build_publish()
+                .unwrap()
+        };
+        assert!(
+            processor
+                .exceeds_negotiated_limit(conn_id, &make(1024))
+                .is_none()
+        );
+        let (size, max) = processor
+            .exceeds_negotiated_limit(conn_id, &make(2 * 1024 * 1024))
+            .unwrap();
+        assert!(size > max);
+        assert_eq!(max, 1024 * 1024);
+        // unknown connection: nothing to enforce
+        assert!(
+            processor
+                .exceeds_negotiated_limit(u64::MAX, &make(1024))
+                .is_none()
+        );
     }
 
     #[tokio::test]

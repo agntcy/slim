@@ -169,6 +169,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
+ "bytesize",
  "cfg-if",
  "display-error-chain",
  "drain",
@@ -1316,6 +1317,15 @@ name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+
+[[package]]
+name = "bytesize"
+version = "2.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91f31660ea130ce1816a0025f078cc9805aa40e6d4bf9e6f464effaea7c4c6fc"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "camino"

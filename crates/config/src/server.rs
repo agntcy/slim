@@ -16,6 +16,7 @@
 //! callback. The polymorphic dispatch happens in the datapath
 //! (`message_processing`) based on `config.transport`.
 
+use bytesize::ByteSize;
 use duration_string::DurationString;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -101,6 +102,13 @@ pub struct ServerConfig {
 
     /// Maximum size (in MiB) of messages accepted by the server.
     pub max_frame_size: Option<u32>,
+
+    /// Maximum size of a single gRPC message, applied to both encoding and
+    /// decoding (for example `"4MiB"` or `"512KiB"`). A plain integer is read
+    /// as a number of bytes. Messages larger than this are rejected.
+    #[serde(default = "crate::default_max_message_size")]
+    #[schemars(with = "String")]
+    pub max_message_size: ByteSize,
 
     /// MaxConcurrentStreams sets the limit on the number of concurrent streams to each ServerTransport.
     pub max_concurrent_streams: Option<u32>,
@@ -192,6 +200,7 @@ impl Default for ServerConfig {
             tls_setting: TLSSetting::default(),
             http2_only: default_http2_only(),
             max_frame_size: Some(4),
+            max_message_size: crate::default_max_message_size(),
             max_concurrent_streams: Some(100),
             max_header_list_size: None,
             read_buffer_size: Some(1024 * 1024),
@@ -259,6 +268,7 @@ impl Configuration for ServerConfig {
     fn validate(&self) -> Result<(), Self::Error> {
         self.tls_setting.validate()?;
         validate_endpoint_scheme(&self.endpoint)?;
+        crate::validate_max_message_size(self.max_message_size)?;
         Ok(())
     }
 }
@@ -280,6 +290,13 @@ impl ServerConfig {
 
     pub fn with_http2_only(self, http2_only: bool) -> Self {
         Self { http2_only, ..self }
+    }
+
+    pub fn with_max_message_size(self, max_message_size: ByteSize) -> Self {
+        Self {
+            max_message_size,
+            ..self
+        }
     }
 
     pub fn with_max_frame_size(self, max_frame_size: Option<u32>) -> Self {
@@ -346,13 +363,13 @@ impl ServerConfig {
         match self.resolved_transport() {
             TransportProtocol::Grpc => {
                 let routes = handler
-                    .grpc_routes()
+                    .grpc_routes(self)
                     .ok_or(ConfigError::HandlerMissingGrpcSupport)?;
                 self.run_grpc_server_with_routes(routes, watch).await
             }
             TransportProtocol::Websocket => {
                 let on_accepted = handler
-                    .on_websocket_accepted()
+                    .on_websocket_accepted(self)
                     .ok_or(ConfigError::HandlerMissingWebSocketSupport)?;
                 self.run_websocket_server(watch, on_accepted).await
             }
@@ -405,6 +422,22 @@ mod metadata_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_max_message_size_above_16_mib_is_rejected() {
+        let base = ServerConfig::with_endpoint("127.0.0.1:50051");
+        assert!(
+            base.clone()
+                .with_max_message_size(bytesize::ByteSize::mib(16))
+                .validate()
+                .is_ok()
+        );
+        assert!(matches!(
+            base.with_max_message_size(bytesize::ByteSize::mib(17))
+                .validate(),
+            Err(ConfigError::MessageSizeTooLarge { .. })
+        ));
+    }
+
     use super::*;
 
     #[test]
