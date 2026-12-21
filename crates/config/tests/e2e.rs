@@ -422,7 +422,7 @@ mod tests {
     }
 
     // Verify that ServerConfig can also be used with a unix:// endpoint.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     #[traced_test]
     async fn test_unix_socket_server_config_grpc_configuration()
@@ -496,7 +496,7 @@ mod tests {
         let valid_token = signer.sign_standard_claims()?;
         let invalid_token = wrong_signer.sign_standard_claims()?;
 
-        std::fs::write(&token_path, valid_token)?;
+        std::fs::write(&token_path, format!("{valid_token}\n"))?;
         std::fs::write(&wrong_token_path, invalid_token)?;
 
         // create a client configuration with StaticJwt (file-based)

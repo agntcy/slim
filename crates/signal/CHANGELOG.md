@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.44](https://github.com/agntcy/slim/compare/slim-signal-v0.1.43...slim-signal-v0.1.44) - 2026-12-17
+
+### Other
+
+- bump Rust toolchain to 1.100.1 ([#2501](https://github.com/agntcy/slim/pull/2501))
+
 ## [0.1.43](https://github.com/agntcy/slim/compare/slim-signal-v0.1.42...slim-signal-v0.1.43) - 2026-11-26
 
 ### Other

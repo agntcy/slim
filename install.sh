@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Install slimctl — the SLIM control CLI for managing SLIM nodes
-# (Linux and macOS; Windows users: download the release asset manually).
+# (Linux and macOS on Apple Silicon; Windows users: download the release asset
+# manually).
 #
 # Usage:
 #   bash <(curl -fsSL https://raw.githubusercontent.com/agntcy/slim/main/install-slimctl.sh)
@@ -261,9 +262,9 @@ resolve_target() {
       ;;
     Darwin)
       case "$arch" in
-        x86_64|amd64) printf 'darwin-amd64\n' ;;
         aarch64|arm64) printf 'darwin-arm64\n' ;;
-        *) die "unsupported macOS architecture ${arch}; supported targets are x86_64 and arm64" ;;
+        x86_64|amd64) die "no prebuilt slimctl is published for Intel macOS; build it from source with: cargo install agntcy-slimctl" ;;
+        *) die "unsupported macOS architecture ${arch}; slimctl is only published for Apple Silicon (arm64)" ;;
       esac
       ;;
     *)

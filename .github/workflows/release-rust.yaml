@@ -134,10 +134,6 @@ jobs:
             target: aarch64-pc-windows-msvc
             archive: windows-arm64
             build-tool: cargo
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            archive: darwin-amd64
-            build-tool: cargo
           - runner: macos-15
             target: aarch64-apple-darwin
             archive: darwin-arm64
@@ -292,7 +288,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#slimctl-v}" >> "$GITHUB_OUTPUT"
 
-      - name: Compute SHA256 for darwin archives
+      - name: Compute SHA256 for the darwin archive
         id: sha256
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -300,18 +296,15 @@ jobs:
         run: |
           set -euo pipefail
           gh release download "$TAG" \
-            --pattern "slimctl-darwin-*.tar.gz" \
+            --pattern "slimctl-darwin-arm64.tar.gz" \
             --dir /tmp/slimctl-release
-          AMD64_SHA=$(shasum -a 256 /tmp/slimctl-release/slimctl-darwin-amd64.tar.gz | cut -d' ' -f1)
           ARM64_SHA=$(shasum -a 256 /tmp/slimctl-release/slimctl-darwin-arm64.tar.gz | cut -d' ' -f1)
-          echo "amd64=$AMD64_SHA" >> "$GITHUB_OUTPUT"
           echo "arm64=$ARM64_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Create Homebrew cask
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
-          AMD64_SHA: ${{ steps.sha256.outputs.amd64 }}
           ARM64_SHA: ${{ steps.sha256.outputs.arm64 }}
         run: |
           mkdir -p ./Casks
@@ -319,17 +312,14 @@ jobs:
           cask "slimctl" do
             version "${VERSION}"
 
-            if Hardware::CPU.intel?
-              sha256 "${AMD64_SHA}"
-              url "https://github.com/agntcy/slim/releases/download/${TAG}/slimctl-darwin-amd64.tar.gz"
-            else
-              sha256 "${ARM64_SHA}"
-              url "https://github.com/agntcy/slim/releases/download/${TAG}/slimctl-darwin-arm64.tar.gz"
-            end
+            sha256 "${ARM64_SHA}"
+            url "https://github.com/agntcy/slim/releases/download/${TAG}/slimctl-darwin-arm64.tar.gz"
 
             name "slimctl"
             desc "A CLI tool for managing SLIM Devices"
             homepage "https://github.com/agntcy/slim"
+
+            depends_on arch: :arm64
 
             binary "slimctl"
 

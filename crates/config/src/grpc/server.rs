@@ -111,7 +111,23 @@ impl ServerConfig {
             return self.serve_with_incoming(routes, incoming).await;
         }
 
-        #[cfg(not(target_family = "unix"))]
+        #[cfg(windows)]
+        if self.endpoint.starts_with("unix://") {
+            if !self.tls_setting.insecure {
+                return Err(ConfigError::UnixSocketTlsUnsupported);
+            }
+
+            let socket_path = super::unix_windows::socket_path(self.endpoint.as_str());
+            if socket_path.as_os_str().is_empty() {
+                return Err(ConfigError::UnixSocketMissingPath);
+            }
+            let _ = std::fs::remove_file(&socket_path);
+            let incoming = super::unix_windows::incoming(&socket_path)?;
+
+            return self.serve_with_incoming(routes, incoming).await;
+        }
+
+        #[cfg(not(any(target_family = "unix", windows)))]
         if self.endpoint.starts_with("unix://") {
             return Err(ConfigError::UnixSocketUnsupported);
         }
