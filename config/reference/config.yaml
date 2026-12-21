@@ -625,13 +625,16 @@ services:
           # Backoff strategy used to connect and register with the controller, and to
           # reconnect when the session is lost. If not set, the default is a fixed
           # interval of 2s, without jitter, retried forever (type: fixed_interval,
-          # interval: 2s). With max_attempts set, the node gives up after a round of
-          # failed registrations used all of them. On large deployments use an
+          # interval: 2s). With max_attempts set, it limits the retries after the first
+          # attempt: the node gives up once a round of failed registrations used all
+          # of them. On large deployments use an
           # exponential backoff with jitter, as below, so nodes do not retry in lockstep.
           backoff:
             type: exponential
             # The delay before the n-th retry is factor * base^n milliseconds
-            # (capped by max_delay), so base 2 and factor 1000 wait 2s, 4s, 8s, ...
+            # (capped by max_delay), so base 2 and factor 1000 wait up to 2s, 4s, 8s, ...
+            # (with jitter, a random delay between zero and that value; waits are never
+            # shorter than 100ms)
             base: 2
             factor: 1000
             # the maximum delay between reconnection attempts

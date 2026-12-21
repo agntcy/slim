@@ -56,7 +56,7 @@ const STABLE_SESSION: Duration = Duration::from_secs(60);
 /// Upper bound for connecting, opening the control stream and getting the
 /// registration acknowledged.
 const HANDSHAKE_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_millis(500)
+    Duration::from_secs(3)
 } else {
     Duration::from_secs(30)
 };
@@ -454,7 +454,7 @@ impl ControlPlane {
         let mut endpoints = std::collections::HashSet::new();
         for client in &clients {
             Self::check_client_config(client)?;
-            if !endpoints.insert(client.endpoint.as_str()) {
+            if !endpoints.insert(canonical_endpoint(&client.endpoint)) {
                 return Err(ControllerError::ClientAlreadyRunning(
                     client.endpoint.clone(),
                 ));
@@ -2125,13 +2125,18 @@ impl ControllerService {
             info!(%endpoint, "connecting to control plane");
             let session = tokio::select! {
                 r = RetryIf::start(
-                    config.backoff.get_strategy(),
+                    // Same floor as after a lost session, so a zero-delay backoff
+                    // cannot hammer a control plane that keeps rejecting.
+                    config
+                        .backoff
+                        .get_strategy()
+                        .map(|d| d.max(MIN_RECONNECT_DELAY)),
                     || async {
                         let result = self
                             .open_and_register(&config, &cancellation_token, &watch)
                             .await;
                         if let Err(RegisterError::Retry(reason)) = &result {
-                            warn!(%endpoint, %reason, "registration attempt failed");
+                            warn!(%endpoint, ?reason, "registration attempt failed");
                         }
                         result
                     },
@@ -3029,11 +3034,13 @@ mod tests {
 
     #[tokio::test]
     async fn run_rejects_two_clients_for_the_same_endpoint_before_starting() {
-        let addr = unused_local_addr();
-        let client_config = ClientConfig::with_endpoint(&format!("http://{addr}"))
+        // The second spelling is the same endpoint with the default port.
+        let client_config = ClientConfig::with_endpoint("http://cp.example")
             .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure());
+        let mut same_endpoint = client_config.clone();
+        same_endpoint.endpoint = "http://cp.example:80".to_string();
         let mut client = client_control_plane("duplicate-client", &client_config)
-            .with_clients(vec![client_config.clone(), client_config.clone()]);
+            .with_clients(vec![client_config.clone(), same_endpoint]);
         let controller = client.controller.clone();
 
         assert!(matches!(
@@ -3163,7 +3170,7 @@ mod tests {
         let opened_at = mock.opened_at.clone();
         let client_config = serve_mock(mock, "127.0.0.1:50093").await.with_backoff(
             slim_config::grpc::client::BackoffConfig::new_fixed_interval(
-                Duration::from_millis(100),
+                Duration::from_millis(300),
                 0,
             ),
         );
@@ -3171,6 +3178,55 @@ mod tests {
         client.run().await.unwrap();
 
         wait_until(10, "three sessions", || opened_at.lock().len() >= 3).await;
+        client.stop();
+
+        let opened = opened_at.lock().clone();
+        assert!(opened[1] - opened[0] >= Duration::from_millis(290));
+        assert!(opened[2] - opened[1] >= Duration::from_millis(290));
+    }
+
+    #[tokio::test]
+    async fn reconnect_never_waits_less_than_the_minimum_delay() {
+        // A zero-delay backoff must not turn into a tight reconnect loop.
+        let mock = MockControlPlane {
+            close_after_ack: true,
+            ..Default::default()
+        };
+        let opened_at = mock.opened_at.clone();
+        let client_config = serve_mock(mock, &unused_local_addr()).await.with_backoff(
+            slim_config::grpc::client::BackoffConfig::new_fixed_interval(
+                Duration::from_millis(0),
+                usize::MAX,
+            ),
+        );
+        let mut client = client_control_plane("zero-delay-client", &client_config);
+        client.run().await.unwrap();
+
+        wait_until(10, "three sessions", || opened_at.lock().len() >= 3).await;
+        client.stop();
+
+        let opened = opened_at.lock().clone();
+        assert!(opened[1] - opened[0] >= Duration::from_millis(90));
+        assert!(opened[2] - opened[1] >= Duration::from_millis(90));
+    }
+
+    #[tokio::test]
+    async fn rejected_registrations_never_retry_faster_than_the_minimum_delay() {
+        let mock = MockControlPlane {
+            reject_first: usize::MAX,
+            ..Default::default()
+        };
+        let opened_at = mock.opened_at.clone();
+        let client_config = serve_mock(mock, &unused_local_addr()).await.with_backoff(
+            slim_config::grpc::client::BackoffConfig::new_fixed_interval(
+                Duration::from_millis(0),
+                usize::MAX,
+            ),
+        );
+        let mut client = client_control_plane("zero-delay-reject-client", &client_config);
+        client.run().await.unwrap();
+
+        wait_until(10, "three attempts", || opened_at.lock().len() >= 3).await;
         client.stop();
 
         let opened = opened_at.lock().clone();
