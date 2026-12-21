@@ -2777,22 +2777,23 @@ mod tests {
         }
     }
 
-    /// Serve `mock` on `addr` and return a client config pointing at it.
-    async fn serve_mock(mock: MockControlPlane, addr: &str) -> ClientConfig {
-        let socket: std::net::SocketAddr = addr.parse().unwrap();
+    /// Serve `mock` on a free port chosen by the OS and return a client config
+    /// pointing at it.
+    async fn serve_mock(mock: MockControlPlane) -> ClientConfig {
+        serve_mock_at(mock, "127.0.0.1:0").await
+    }
+
+    /// Like `serve_mock`, on a specific address.
+    async fn serve_mock_at(mock: MockControlPlane, addr: &str) -> ClientConfig {
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             tonic::transport::Server::builder()
                 .add_service(ControllerServiceServer::new(mock))
-                .serve(socket)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
                 .await
                 .unwrap();
         });
-        for _ in 0..100 {
-            if tokio::net::TcpStream::connect(socket).await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
         ClientConfig::with_endpoint(&format!("http://{addr}"))
             .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure())
             .with_backoff(fast_backoff())
@@ -2839,7 +2840,7 @@ mod tests {
     async fn register_request_is_first_message_despite_concurrent_notifications() {
         let mock = MockControlPlane::default();
         let streams = mock.streams.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50063").await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("race-client", &client_config);
         let controller = client.controller.clone();
 
@@ -3245,7 +3246,7 @@ mod tests {
             reject_reason: "domain_name is required".to_string(),
             ..Default::default()
         };
-        let client_config = serve_mock(mock, "127.0.0.1:50065").await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("reason-client", &client_config);
         client.run().await.unwrap();
 
@@ -3292,7 +3293,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let mock = MockControlPlane::default();
         let streams = mock.streams.clone();
-        serve_mock(mock, &addr).await;
+        serve_mock_at(mock, &addr).await;
 
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -3346,7 +3347,7 @@ mod tests {
             ..Default::default()
         };
         let streams = mock.streams.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50066").await.with_backoff(
+        let client_config = serve_mock(mock).await.with_backoff(
             slim_config::grpc::client::BackoffConfig::new_fixed_interval(
                 Duration::from_millis(50),
                 2,
@@ -3510,7 +3511,7 @@ mod tests {
             reject_first: usize::MAX,
             ..Default::default()
         };
-        let client_config = serve_mock(mock, "127.0.0.1:50091").await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("no-reason-client", &client_config);
         client.run().await.unwrap();
 
@@ -3532,7 +3533,7 @@ mod tests {
             ..Default::default()
         };
         let opened_at = mock.opened_at.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50092").await.with_backoff(
+        let client_config = serve_mock(mock).await.with_backoff(
             slim_config::grpc::client::BackoffConfig::new_exponential(
                 2,
                 50,
@@ -3564,7 +3565,7 @@ mod tests {
             ..Default::default()
         };
         let opened_at = mock.opened_at.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50093").await.with_backoff(
+        let client_config = serve_mock(mock).await.with_backoff(
             slim_config::grpc::client::BackoffConfig::new_fixed_interval(
                 Duration::from_millis(300),
                 0,
@@ -3637,7 +3638,7 @@ mod tests {
             ..Default::default()
         };
         let streams = mock.streams.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50094").await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("keep-state-client", &client_config);
         let controller = client.controller.clone();
         controller
@@ -3660,7 +3661,7 @@ mod tests {
             ..Default::default()
         };
         let streams = mock.streams.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50095").await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("clear-state-client", &client_config);
         let controller = client.controller.clone();
         controller
@@ -3707,7 +3708,7 @@ mod tests {
             ..Default::default()
         };
         let streams = mock.streams.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50064").await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("retry-client", &client_config);
         let controller = client.controller.clone();
 
@@ -3776,7 +3777,7 @@ mod tests {
         // completes here; the test only checks that the request arrives.
         let (mut control_plane_server, mut control_plane_client, _client_cfg) =
             setup_control_planes(
-                "127.0.0.1:50051",
+                &unused_local_addr(),
                 "test-server-instance",
                 "test-client-instance",
             )
@@ -3785,9 +3786,13 @@ mod tests {
         control_plane_server.run().await.unwrap();
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         control_plane_client.run().await.unwrap();
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
-        assert!(logs_contain("received a register node request"));
+        // The client connects in the background.
+        wait_until(10, "the register request", || {
+            logs_contain("received a register node request")
+        })
+        .await;
+        control_plane_client.stop();
     }
 
     #[tokio::test]
@@ -3824,7 +3829,7 @@ mod tests {
     async fn test_subscription_notification_queue_drain() {
         let mock = MockControlPlane::default();
         let streams = mock.streams.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50061").await;
+        let client_config = serve_mock(mock).await;
         let mut control_plane_client = client_control_plane("queue-drain-client", &client_config);
         let controller = control_plane_client.controller.clone();
         assert_eq!(controller.inner.pending_notifications.lock().len(), 0);
@@ -3881,7 +3886,7 @@ mod tests {
     async fn test_delete_connection_by_link_id_success_ack() {
         let (mut control_plane_server, mut control_plane_client, _client_cfg) =
             setup_control_planes(
-                "127.0.0.1:50081",
+                &unused_local_addr(),
                 "delete-linkid-server",
                 "delete-linkid-client",
             )
@@ -3944,7 +3949,7 @@ mod tests {
     #[traced_test]
     async fn test_delete_connection_by_link_id_unknown_fails_ack() {
         let (control_plane_server, control_plane_client, _client_cfg) = setup_control_planes(
-            "127.0.0.1:50082",
+            &unused_local_addr(),
             "delete-linkid-server-unknown",
             "delete-linkid-client-unknown",
         )
@@ -3990,7 +3995,7 @@ mod tests {
     async fn test_create_connection_with_existing_link_id_reuses_connection_ack() {
         let (mut control_plane_server, mut control_plane_client, _client_cfg) =
             setup_control_planes(
-                "127.0.0.1:50083",
+                &unused_local_addr(),
                 "create-linkid-server",
                 "create-linkid-client",
             )
@@ -4073,7 +4078,7 @@ mod tests {
     #[traced_test]
     async fn test_subscription_set_unknown_link_id_fails_ack() {
         let (control_plane_server, control_plane_client, _client_cfg) = setup_control_planes(
-            "127.0.0.1:50084",
+            &unused_local_addr(),
             "sub-linkid-server-unknown",
             "sub-linkid-client-unknown",
         )
@@ -4126,7 +4131,7 @@ mod tests {
     #[traced_test]
     async fn test_create_connection_invalid_config_fails_ack() {
         let (_control_plane_server, control_plane_client, _client_cfg) = setup_control_planes(
-            "127.0.0.1:50085",
+            &unused_local_addr(),
             "create-invalid-config-server",
             "create-invalid-config-client",
         )
@@ -4175,7 +4180,7 @@ mod tests {
     #[traced_test]
     async fn test_subscription_delete_unknown_link_id_fails_ack() {
         let (control_plane_server, control_plane_client, _client_cfg) = setup_control_planes(
-            "127.0.0.1:50086",
+            &unused_local_addr(),
             "sub-del-linkid-server-unknown",
             "sub-del-linkid-client-unknown",
         )
@@ -4230,7 +4235,7 @@ mod tests {
         // Use a unique port to avoid conflicts with other tests.
         let (mut control_plane_server, mut control_plane_client, _client_cfg) =
             setup_control_planes(
-                "127.0.0.1:50071",
+                &unused_local_addr(),
                 "shutdown-server-instance",
                 "shutdown-client-instance",
             )
@@ -4320,7 +4325,7 @@ mod tests {
     async fn test_shutdown_without_run() {
         // Build a control plane but do NOT call run()
         let (control_plane_server, mut _control_plane_client, _client_cfg) = setup_control_planes(
-            "127.0.0.1:50072",
+            &unused_local_addr(),
             "shutdown-no-run-server",
             "shutdown-no-run-client",
         )
