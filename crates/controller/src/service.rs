@@ -577,8 +577,9 @@ impl ControlPlane {
 
         let cancellation_token = CancellationToken::new();
 
-        // The stream task publishes its sender in `tx_channels` itself, right
-        // after the register request, so nothing can precede RegisterNodeRequest.
+        // The stream task publishes its sender in `tx_channels` itself, once the
+        // control plane acknowledged the registration and the notifications
+        // queued before it were sent, so nothing can precede RegisterNodeRequest.
         self.controller
             .connect(client.clone(), cancellation_token.clone())
             .await?;
@@ -2380,7 +2381,7 @@ impl ControllerService {
         &self,
         config: ClientConfig,
         cancellation_token: CancellationToken,
-    ) -> Result<mpsc::Sender<Result<ControlMessage, Status>>, ControllerError> {
+    ) -> Result<(), ControllerError> {
         info!(%config.endpoint, "connecting to control plane");
 
         // Clear the state left by a previous registered session of this
@@ -2478,8 +2479,7 @@ impl ControllerService {
             .lock()
             .insert(endpoint_key, handle);
 
-        // return the sender
-        Ok(tx)
+        Ok(())
     }
 
     fn match_for_io_error(err_status: &Status) -> Option<&std::io::Error> {
@@ -2675,22 +2675,18 @@ mod tests {
         }
     }
 
-    /// Serve `mock` on `addr` and return a client config pointing at it.
-    async fn serve_mock(mock: MockControlPlane, addr: &str) -> ClientConfig {
-        let socket: std::net::SocketAddr = addr.parse().unwrap();
+    /// Serve `mock` on a free port chosen by the OS and return a client config
+    /// pointing at it.
+    async fn serve_mock(mock: MockControlPlane) -> ClientConfig {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             tonic::transport::Server::builder()
                 .add_service(ControllerServiceServer::new(mock))
-                .serve(socket)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
                 .await
                 .unwrap();
         });
-        for _ in 0..100 {
-            if tokio::net::TcpStream::connect(socket).await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
         ClientConfig::with_endpoint(&format!("http://{addr}"))
             .with_tls_setting(slim_config::tls::client::TlsClientConfig::insecure())
     }
@@ -2730,7 +2726,7 @@ mod tests {
     async fn register_request_is_first_message_despite_concurrent_notifications() {
         let mock = MockControlPlane::default();
         let streams = mock.streams.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50063").await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("race-client", &client_config);
         let controller = client.controller.clone();
 
@@ -2934,7 +2930,7 @@ mod tests {
             ..Default::default()
         };
         let streams = mock.streams.clone();
-        let client_config = serve_mock(mock, "127.0.0.1:50064").await;
+        let client_config = serve_mock(mock).await;
         let mut client = client_control_plane("retry-client", &client_config);
         let controller = client.controller.clone();
 
@@ -2974,8 +2970,9 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        // Give a spurious fourth attempt a chance to show up.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // A further attempt would be delayed by at most the next backoff step
+        // (4s); wait longer than that to make sure none is made after the ack.
+        tokio::time::sleep(Duration::from_millis(4500)).await;
 
         let streams = streams.lock();
         assert_eq!(streams.len(), 3, "no further attempts after the ack");
