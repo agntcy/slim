@@ -1550,22 +1550,6 @@ impl ControllerService {
                     }
                     Payload::RegisterNodeRequest(_) => {
                         error!("received a register node request");
-
-                        // Acknowledge, so clients waiting for the registration
-                        // response can proceed.
-                        let resp = ControlMessage {
-                            message_id: uuid::Uuid::new_v4().to_string(),
-                            payload: Some(Payload::RegisterNodeResponse(
-                                v1::RegisterNodeResponse {
-                                    original_message_id: msg.message_id.clone(),
-                                    success: true,
-                                    ..Default::default()
-                                },
-                            )),
-                        };
-                        if let Err(e) = tx.send(Ok(resp)).await {
-                            error!(error = %e.chain(), "failed to send register node response");
-                        }
                     }
                     Payload::DeregisterNodeRequest(_) => {
                         error!("received a deregister node request");
@@ -2860,6 +2844,9 @@ mod tests {
     #[tokio::test]
     #[traced_test]
     async fn test_end_to_end() {
+        // The embedded server deliberately does not acknowledge register requests
+        // (only a control plane does), so the client's registration never
+        // completes here; the test only checks that the request arrives.
         let (mut control_plane_server, mut control_plane_client, _client_cfg) =
             setup_control_planes(
                 "127.0.0.1:50051",
@@ -2908,58 +2895,58 @@ mod tests {
     #[tokio::test]
     #[traced_test]
     async fn test_subscription_notification_queue_drain() {
-        // Reuse common setup with a different port to avoid clash with other tests.
-        let (mut control_plane_server, mut control_plane_client, client_config) =
-            setup_control_planes(
-                "127.0.0.1:50061",
-                "queue-drain-server",
-                "queue-drain-client",
-            )
-            .await;
-
+        let mock = MockControlPlane::default();
+        let streams = mock.streams.clone();
+        let client_config = serve_mock(mock, "127.0.0.1:50061").await;
+        let mut control_plane_client = client_control_plane("queue-drain-client", &client_config);
         let controller = control_plane_client.controller.clone();
         assert_eq!(controller.inner.pending_notifications.lock().len(), 0);
 
         const N: usize = 5;
         for i in 0..N {
-            let ctrl_msg = ControlMessage {
-                message_id: uuid::Uuid::new_v4().to_string(),
-                payload: Some(Payload::ConfigCommand(v1::ConfigurationCommand {
-                    connections_to_create: vec![],
-                    connections_to_delete: vec![],
-                    routes_to_set: vec![v1::Route {
-                        name: Some(
-                            ProtoName::from_strings(["queued", "sub", &format!("name-{i}")])
-                                .with_id(i as u128),
-                        ),
-                        link_id: None,
-                        direction: None,
-                    }],
-                    routes_to_delete: vec![],
-                    reconcile: false,
-                    connections_received: vec![],
-                })),
-            };
             controller
-                .send_or_queue_notification(ctrl_msg, std::slice::from_ref(&client_config))
+                .send_or_queue_notification(
+                    config_command_notification(i),
+                    std::slice::from_ref(&client_config),
+                )
                 .await;
         }
         assert_eq!(controller.inner.pending_notifications.lock().len(), N);
 
-        control_plane_server.run().await.expect("server run failed");
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         control_plane_client.run().await.expect("client run failed");
-        tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
 
+        let ids = |msgs: &Vec<ControlMessage>| -> Vec<u128> {
+            msgs.iter()
+                .filter_map(|m| match &m.payload {
+                    Some(Payload::ConfigCommand(c)) => c
+                        .routes_to_set
+                        .first()
+                        .and_then(|r| r.name.as_ref())
+                        .map(|n| n.id()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while streams.lock().first().map(|m| ids(m).len()).unwrap_or(0) < N {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "queued notifications not delivered"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let streams = streams.lock();
+        assert!(matches!(
+            streams[0].first().and_then(|m| m.payload.as_ref()),
+            Some(Payload::RegisterNodeRequest(_))
+        ));
+        assert_eq!(ids(&streams[0]), (0..N as u128).collect::<Vec<_>>());
         assert_eq!(controller.inner.pending_notifications.lock().len(), 0);
         assert!(
             logs_contain(&format!("sending {} queued subscription notifications", N)),
             "Expected log about sending queued subscription notifications"
         );
-
-        drop(controller);
-        drop(control_plane_server);
-        drop(control_plane_client);
     }
 
     #[tokio::test]
