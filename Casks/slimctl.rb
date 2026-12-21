@@ -1,8 +1,8 @@
 cask "slimctl" do
-  version "3.6.0"
+  version "3.6.1"
 
-  sha256 "9e8021c681f1e1f6c329543f9dbec0bf51c357436ffeadfdb86e458ecb450594"
-  url "https://github.com/agntcy/slim/releases/download/slimctl-v3.6.0/slimctl-darwin-arm64.tar.gz"
+  sha256 "1b5a70234e7883be2d2c97d3782d553f12ca72ced7cc05e9bff0237f6a3df512"
+  url "https://github.com/agntcy/slim/releases/download/slimctl-v3.6.1/slimctl-darwin-arm64.tar.gz"
 
   name "slimctl"
   desc "A CLI tool for managing SLIM Devices"
