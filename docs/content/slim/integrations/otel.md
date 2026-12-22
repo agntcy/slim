@@ -54,4 +54,4 @@ Then configure your collector with the `slim` exporter or receiver alongside you
 
 - [slim-otel repository](https://github.com/agntcy/slim-otel) — source, configuration reference, full tutorial
 - [Sessions](../architecture/sessions/index.md) — SLIM group sessions used by the exporter channels
-- [Authentication](../architecture/authentication.md) — shared secret and SPIFFE options
+- [Authentication](../architecture/authentication.md): network authentication on links, and end-to-end authentication in the session layer
