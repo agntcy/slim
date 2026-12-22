@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4](https://github.com/agntcy/slim/compare/slim-tracing-v0.5.3...slim-tracing-v0.5.4) - 2026-12-22
+
+### Other
+
+- updated the following local packages: agntcy-slim-config
+
 ## [0.5.3](https://github.com/agntcy/slim/compare/slim-tracing-v0.5.2...slim-tracing-v0.5.3) - 2026-12-21
 
 ### Other

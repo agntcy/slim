@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.4](https://github.com/agntcy/slim/compare/slim-config-v0.18.3...slim-config-v0.18.4) - 2026-12-22
+
+### Other
+
+- *(config)* regenerate the config JSON schemas ([#2487](https://github.com/agntcy/slim/pull/2487))
+
 ## [0.18.3](https://github.com/agntcy/slim/compare/slim-config-v0.18.2...slim-config-v0.18.3) - 2026-12-21
 
 ### Added
