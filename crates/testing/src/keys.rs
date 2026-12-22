@@ -217,6 +217,16 @@ pub fn ed25519_pem_of_seed(seed_hex: &str) -> String {
     format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n")
 }
 
+/// The `x` of the JWK of the Ed25519 key in the PKCS#8 PEM `pem`: its public key, as
+/// base64url.
+pub fn ed25519_jwk_x_of(pem: &str) -> String {
+    use base64::Engine as _;
+
+    let public =
+        slim_auth::did_key::ed25519_public_key_from_pkcs8_pem(pem).expect("an Ed25519 key");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public)
+}
+
 /// A JWKS with the Ed25519 public keys `public_keys`, each given as base64url (the `x`
 /// of its JWK).
 pub fn ed25519_jwks_of(public_keys: &[&str]) -> String {

@@ -11,7 +11,7 @@ use parking_lot::RwLock;
 use slim_datapath::api::ProtoName as Name;
 use slim_service::ServiceError;
 use slim_session::session_config::MlsSettings;
-use slim_session::{Notification, SessionConfig};
+use slim_session::{Notification, SessionConfig, SessionError};
 use slim_testing::build_client_service;
 use slim_testing::common::{create_and_subscribe_app, reserve_local_port, run_slim_node};
 
@@ -132,6 +132,7 @@ async fn run_client_task(name: Name, moderator_name: Name, port: u16) -> Result<
                                                     }
                                                 }
                                             }
+                                            Some(Err(SessionError::DecryptionFailed { .. })) => continue,
                                             Some(Err(e)) => {
                                                 println!("Session receiver: error {:?}", e);
                                                 break;

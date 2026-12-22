@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.3](https://github.com/agntcy/slim/compare/slim-datapath-v0.20.2...slim-datapath-v0.20.3) - 2026-12-21
+
+### Other
+
+- *(deps)* lock file maintenance ([#2540](https://github.com/agntcy/slim/pull/2540))
+
+## [0.20.2](https://github.com/agntcy/slim/compare/slim-datapath-v0.20.1...slim-datapath-v0.20.2) - 2026-12-17
+
+### Other
+
+- *(deps)* lock file maintenance ([#2492](https://github.com/agntcy/slim/pull/2492))
+
 ## [0.20.1](https://github.com/agntcy/slim/compare/slim-datapath-v0.20.0...slim-datapath-v0.20.1) - 2026-11-26
 
 ### Other

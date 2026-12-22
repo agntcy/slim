@@ -12,11 +12,18 @@ use crate::errors::AuthError;
 
 const ED25519_PUB_MULTICODEC: [u8; 2] = [0xed, 0x01];
 
+const DID_KEY_PREFIX: &str = "did:key:";
+
+/// Whether `id` is a `did:key` identifier.
+pub fn is_did_key(id: &str) -> bool {
+    id.starts_with(DID_KEY_PREFIX)
+}
+
 /// The `did:key` of an Ed25519 public key.
 pub fn ed25519_did_key(public_key: &[u8]) -> String {
     let mut bytes = ED25519_PUB_MULTICODEC.to_vec();
     bytes.extend_from_slice(public_key);
-    format!("did:key:z{}", bs58::encode(bytes).into_string())
+    format!("{DID_KEY_PREFIX}z{}", bs58::encode(bytes).into_string())
 }
 
 /// The `did:key` of the Ed25519 key in a PKCS#8 PEM document
@@ -85,6 +92,13 @@ mod tests {
             .unwrap();
         assert_eq!(&decoded[..2], &[0xed, 0x01]);
         assert_eq!(&decoded[2..], hex(PUBLIC).as_slice());
+    }
+
+    #[test]
+    fn recognises_a_did_key() {
+        assert!(is_did_key(&ed25519_did_key(&hex(PUBLIC))));
+        assert!(!is_did_key("did:web:example.com"));
+        assert!(!is_did_key("agntcy/ns/alice"));
     }
 
     #[test]

@@ -586,12 +586,8 @@ impl SessionSender {
 
     pub fn drain_completed(&self) -> bool {
         // Drain is complete if we're draining and no pending acks remain
-        if self.draining_state == SenderDrainStatus::Completed
+        self.draining_state == SenderDrainStatus::Completed
             || self.draining_state == SenderDrainStatus::Initiated && self.pending_acks.is_empty()
-        {
-            return true;
-        }
-        false
     }
 
     pub fn participants_list(&self) -> Vec<ProtoName> {
