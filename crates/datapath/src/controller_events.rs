@@ -75,6 +75,19 @@ pub enum DataPlaneEvent {
     /// `conn_index`.
     LinkNegotiated { conn_index: u64, link_id: String },
 
+    /// The outgoing Remote connection `conn_index`, created for the link
+    /// `link_id`, was removed together with its routes because its stream
+    /// ended or failed. The data plane does not reconnect Remote connections,
+    /// so the link stays down until the controller re-creates it.
+    ///
+    /// Not sent when the node closes the connection itself (a
+    /// [`disconnect`](crate::message_processing::MessageProcessor::disconnect)
+    /// or a drain), nor for incoming Remote connections or connections of any
+    /// other type. Sent after the
+    /// [`SubscriptionsLost`](DataPlaneEvent::SubscriptionsLost) of the same
+    /// connection, if any.
+    LinkDown { conn_index: u64, link_id: String },
+
     /// The data plane acknowledged a subscribe or unsubscribe the controller
     /// sent with an ack id.
     SubscriptionAck(ProtoSubscriptionAck),

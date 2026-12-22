@@ -1827,6 +1827,9 @@ impl MessageProcessor {
 
         let handle = crate::runtime::spawn(async move {
             let mut try_to_reconnect = true;
+            // Set when this node closes the connection itself (drain or
+            // cancellation), as opposed to the stream ending on its own.
+            let mut closed_locally = false;
 
             // Resolve the conn_index: either already registered (local) or
             // perform negotiation + table insertion (remote).
@@ -1929,11 +1932,13 @@ impl MessageProcessor {
                     _ = &mut watch => {
                         info!(%conn_index, "shutting down stream on drain");
                         try_to_reconnect = false;
+                        closed_locally = true;
                         break;
                     }
                     _ = token_clone.cancelled() => {
                         info!(%conn_index, "shutting down stream on cancellation token");
                         try_to_reconnect = false;
+                        closed_locally = true;
                         break;
                     }
                 }
@@ -1961,6 +1966,26 @@ impl MessageProcessor {
             }
 
             if !connected {
+                // An outgoing Remote connection is not reconnected here: if its
+                // stream ended on its own, tell the controller which link went
+                // down so it can re-create it.
+                let link_down = if matches!(category, ConnType::Remote)
+                    && !closed_locally
+                    && !token_clone.is_cancelled()
+                {
+                    self_clone
+                        .forwarder()
+                        .get_connection(conn_index)
+                        .filter(|c| c.is_outgoing())
+                        .and_then(|c| c.link_id())
+                        .map(|link_id| DataPlaneEvent::LinkDown {
+                            conn_index,
+                            link_id,
+                        })
+                } else {
+                    None
+                };
+
                 // Delete connection state from all tables.
                 let local_subs = self_clone
                     .forwarder()
@@ -2013,6 +2038,16 @@ impl MessageProcessor {
                         self_clone.get_tx_controller_events(), local_subs, conn_index,
                     )
                     .await;
+                }
+
+                // Sent once the connection and its routes are gone.
+                if let Some(event) = link_down
+                    && let Some(tx) = self_clone.get_tx_controller_events()
+                {
+                    debug!(%conn_index, "notify controller about link down");
+                    if tx.send(event).await.is_err() {
+                        debug!(%conn_index, "controller events channel closed, link down not sent");
+                    }
                 }
 
                 info!(telemetry = true, counter.num_active_connections = -1);
