@@ -1028,6 +1028,15 @@ impl ControllerService {
             });
         }
 
+        // Failures are otherwise only reported to the control plane in the ack.
+        for ack in connections_status.iter().filter(|a| !a.success) {
+            warn!(
+                link_id = %ack.link_id,
+                error = %ack.error_msg,
+                "desired state: failed to apply connection"
+            );
+        }
+
         connections_status
     }
 
