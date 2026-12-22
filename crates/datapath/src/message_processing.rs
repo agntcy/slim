@@ -90,7 +90,8 @@ struct MessageProcessorInternal {
     drain_watch: parking_lot::RwLock<Option<drain::Watch>>,
 
     /// Channel carrying [`DataPlaneEvent`]s to the controller of this node,
-    /// set by [`MessageProcessor::register_controller_events`].
+    /// set by [`MessageProcessor::register_controller_events`]. A sender whose
+    /// receiver was dropped is stale: the slot is free for a new controller.
     tx_controller_events: RwLock<Option<Sender<DataPlaneEvent>>>,
 
     /// Tracks subscriptions forwarded to remote connections and handles restore on reconnect.
@@ -318,7 +319,6 @@ impl MessageProcessor {
             None,
             cancellation_token,
             ConnType::Remote,
-            false,
         ) {
             error!(error = %err.chain(), "error starting websocket processing stream");
         }
@@ -355,8 +355,9 @@ impl MessageProcessor {
     /// Open the channel on which the data plane reports [`DataPlaneEvent`]s to
     /// the controller of this node.
     ///
-    /// A node has a single controller: only the first call opens the channel
-    /// and gets the receiver, later calls return `None`. A controller that also
+    /// A node has a single controller: while the receiver returned by a
+    /// previous call is alive, later calls return `None`. Once it is dropped,
+    /// a new call opens a new channel. A controller that also
     /// sends messages into the data plane uses
     /// [`register_controller`](Self::register_controller) instead.
     pub fn register_controller_events(&self) -> Option<mpsc::Receiver<DataPlaneEvent>> {
@@ -364,12 +365,12 @@ impl MessageProcessor {
     }
 
     /// Open the controller events channel, keeping its sender. Returns `None`
-    /// if it is already open.
+    /// if it is already open and its receiver is still alive.
     fn open_controller_events(
         &self,
     ) -> Option<(Sender<DataPlaneEvent>, mpsc::Receiver<DataPlaneEvent>)> {
         let mut tx_guard = self.internal.tx_controller_events.write();
-        if tx_guard.is_some() {
+        if tx_guard.as_ref().is_some_and(|tx| !tx.is_closed()) {
             return None;
         }
         let (tx, rx) = mpsc::channel(CONTROLLER_EVENTS_CHANNEL_CAPACITY);
@@ -386,7 +387,11 @@ impl MessageProcessor {
     /// sends back on the Local connection arrive on that same channel.
     ///
     /// A node has a single controller: a second call fails with
-    /// [`DataPathError::ControllerAlreadyRegistered`].
+    /// [`DataPathError::ControllerAlreadyRegistered`] while the events receiver
+    /// returned by the first one is alive. Once it is dropped, the previous
+    /// registration is released and a new controller can register. The task
+    /// forwarding the previous controller's acks stops when its events channel
+    /// closes, so it never delivers to the new controller.
     #[allow(clippy::type_complexity)]
     pub fn register_controller(
         &self,
@@ -400,7 +405,7 @@ impl MessageProcessor {
         let (tx_events, rx_events) = self
             .open_controller_events()
             .ok_or(DataPathError::ControllerAlreadyRegistered)?;
-        let (conn_id, tx_conn, rx_conn) = match self.register_local_connection(true) {
+        let (conn_id, tx_conn, rx_conn) = match self.register_local_connection(false) {
             Ok(conn) => conn,
             Err(e) => {
                 // Let a later call register the controller.
@@ -665,7 +670,6 @@ impl MessageProcessor {
             Some(client_config.clone()),
             cancellation_token,
             client_config.connection_type,
-            false,
         )?;
 
         Ok((handle, conn_index_rx))
@@ -707,10 +711,16 @@ impl MessageProcessor {
             .ok_or(DataPathError::DisconnectionError(conn))
     }
 
+    /// Register a Local connection and return its id, the sender used to inject
+    /// messages into the data plane and the receiver of the messages sent to it.
+    ///
+    /// `_from_control_plane` is ignored and kept only for API compatibility:
+    /// the controller is notified only about subscriptions received on Remote
+    /// or Edge connections, never on Local ones, so the flag has no effect.
     #[tracing::instrument(skip_all, fields(service_id = %self.internal.service_id))]
     pub fn register_local_connection(
         &self,
-        from_control_plane: bool,
+        _from_control_plane: bool,
     ) -> Result<
         (
             u64,
@@ -748,7 +758,6 @@ impl MessageProcessor {
             None,
             cancellation_token,
             ConnType::Local,
-            from_control_plane,
         )?;
 
         // return the conn_id and  handles to be used to send and receive messages
@@ -1781,7 +1790,6 @@ impl MessageProcessor {
         client_config: Option<ClientConfig>,
         cancellation_token: CancellationToken,
         category: ConnType,
-        from_control_plane: bool,
     ) -> Result<
         (
             JoinHandle<()>,
@@ -1793,7 +1801,6 @@ impl MessageProcessor {
         let self_clone = self.clone();
         let token_clone = cancellation_token.clone();
         let client_conf_clone = client_config.clone();
-        let tx_events: Option<Sender<DataPlaneEvent>> = self.get_tx_controller_events();
         let watch = self.get_drain_watch()?;
         let is_local = category.is_local();
 
@@ -1861,9 +1868,11 @@ impl MessageProcessor {
                                         // check if we need to tell the controller about the message
                                         // we send an event if
                                         // 1. the message is not coming from a local connection
+                                        //    (this also excludes the controller's own connection)
                                         // 2. the connection is currently Remote or Edge (inter-group).
-                                        // 3. it is not coming from the controller itself
-                                        // 4. the controller registered for events
+                                        // 3. a controller is registered for events (looked up per
+                                        //    message, so a controller registered after this stream
+                                        //    started is notified too)
                                         let is_remote = !is_local
                                             && self_clone
                                                 .forwarder()
@@ -1871,9 +1880,8 @@ impl MessageProcessor {
                                                 .map(|c| matches!(c.connection_type(), ConnType::Remote | ConnType::Edge))
                                                 .unwrap_or(false);
                                         if is_remote
-                                            && !from_control_plane
-                                            && let Some(tx) = &tx_events
                                             && let Some(event) = remote_subscription_event(conn_index, &msg)
+                                            && let Some(tx) = self_clone.get_tx_controller_events()
                                         {
                                             let _ = tx.send(event).await;
                                         }
@@ -2002,7 +2010,7 @@ impl MessageProcessor {
                 // Notify the control plane about lost subscriptions.
                 if !is_local {
                     MessageProcessor::notify_controller_subscriptions_lost(
-                        tx_events, local_subs, conn_index,
+                        self_clone.get_tx_controller_events(), local_subs, conn_index,
                     )
                     .await;
                 }
@@ -2133,7 +2141,6 @@ impl DataPlaneService for MessageProcessor {
             None,
             CancellationToken::new(),
             ConnType::Remote,
-            false,
         )
         .map_err(|e| {
             error!(error = %e.chain(), "error starting new processing stream");
@@ -2959,13 +2966,25 @@ mod tests {
     #[test]
     fn test_register_controller_events_only_once() {
         let processor = MessageProcessor::new();
-        assert!(processor.register_controller_events().is_some());
+        let events = processor.register_controller_events();
+        assert!(events.is_some());
+        assert!(processor.register_controller_events().is_none());
+    }
+
+    /// Dropping the events receiver releases the registration.
+    #[test]
+    fn test_register_controller_events_after_drop() {
+        let processor = MessageProcessor::new();
+        let events = processor.register_controller_events().unwrap();
+        drop(events);
+        let events = processor.register_controller_events();
+        assert!(events.is_some());
         assert!(processor.register_controller_events().is_none());
     }
 
     /// The acks of the subscriptions the controller sends arrive on the same
-    /// channel as the data plane events. A later controller only gets the acks
-    /// of its own subscriptions.
+    /// channel as the data plane events. While this controller is alive, a
+    /// second registration fails.
     #[tokio::test]
     async fn test_register_controller_delivers_acks_with_events() {
         let processor = MessageProcessor::new();
@@ -3007,6 +3026,55 @@ mod tests {
             processor.register_controller(),
             Err(DataPathError::ControllerAlreadyRegistered)
         ));
+    }
+
+    /// Once the events receiver of a controller is dropped, a new controller can
+    /// register. It gets the acks of its own subscriptions, and the acks of the
+    /// previous controller's subscriptions never reach it.
+    #[tokio::test]
+    async fn test_register_controller_after_previous_dropped() {
+        let processor = MessageProcessor::new();
+        let (tx_old, events_old) = processor.register_controller().unwrap();
+        drop(events_old);
+
+        let (tx_new, mut events) = processor.register_controller().unwrap();
+        assert!(matches!(
+            processor.register_controller(),
+            Err(DataPathError::ControllerAlreadyRegistered)
+        ));
+        let (app_conn, _tx_app, _rx_app) = processor.register_local_connection(false).unwrap();
+
+        let source = ProtoName::from_strings(["org", "ns", "app"]).with_id(1);
+        let subscribe = |name: &str, ack_id: u64| {
+            Message::builder()
+                .source(source.clone())
+                .destination(ProtoName::from_strings(["org", "ns", name]).with_id(2))
+                .incoming_conn(app_conn)
+                .subscription_id(ack_id)
+                .build_subscribe()
+                .unwrap()
+        };
+
+        // The previous controller's sender still works, but its ack must not be
+        // delivered on the new controller's channel.
+        tx_old.send(Ok(subscribe("svc-old", 5))).await.unwrap();
+        tx_new.send(Ok(subscribe("svc-new", 9))).await.unwrap();
+
+        let mut acks = Vec::new();
+        while !acks.contains(&9) {
+            if let DataPlaneEvent::SubscriptionAck(ack) = next_event(&mut events).await {
+                acks.push(ack.subscription_id);
+            }
+        }
+        // Drain whatever else arrives shortly after.
+        while let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_millis(200), events.recv()).await
+        {
+            if let DataPlaneEvent::SubscriptionAck(ack) = event {
+                acks.push(ack.subscription_id);
+            }
+        }
+        assert_eq!(acks, vec![9]);
     }
 
     /// Only subscription acks are forwarded; the task ends with the connection.
@@ -3159,7 +3227,6 @@ mod tests {
                 None,
                 token.clone(),
                 ConnType::Remote,
-                false,
             )
             .unwrap();
 

@@ -407,14 +407,21 @@ impl ControlPlane {
     /// * `pubsub_servers` - A slice of server configurations for pub/sub connections.
     /// # Returns
     /// A new instance of ControlPlane.
-    pub fn new(config: ControlPlaneSettings) -> Self {
+    /// # Errors
+    /// Returns [`ControllerError::DataPlaneRegistration`] if the controller
+    /// cannot be registered with the message processor, e.g. because another
+    /// live controller is already registered with it.
+    pub fn new(config: ControlPlaneSettings) -> Result<Self, ControllerError> {
         // connect to the message processor: send messages into the data plane
         // with tx_slim, receive its events on rx
-        let (tx_slim, rx) = config.message_processor.register_controller().unwrap();
+        let (tx_slim, rx) = config
+            .message_processor
+            .register_controller()
+            .map_err(ControllerError::DataPlaneRegistration)?;
 
         let (signal, watch) = drain::channel();
 
-        ControlPlane {
+        Ok(ControlPlane {
             servers: config.servers,
             clients: config.clients.clone(),
             controller: ControllerService {
@@ -442,7 +449,7 @@ impl ControlPlane {
             },
             drain_signal: parking_lot::RwLock::new(Some(signal)),
             rx: Some(rx),
-        }
+        })
     }
 
     /// Take an existing ControlPlane instance and return a new one with the provided clients.
@@ -2665,7 +2672,8 @@ mod tests {
             message_processor: message_processor_server,
             connection_details: vec![from_server_config(&server_config)],
             auth_provider: None,
-        });
+        })
+        .unwrap();
 
         let control_plane_client = ControlPlane::new(ControlPlaneSettings {
             id: client_name.to_string(),
@@ -2677,7 +2685,8 @@ mod tests {
             message_processor: message_processor_client,
             connection_details: vec![],
             auth_provider: None,
-        });
+        })
+        .unwrap();
 
         (control_plane_server, control_plane_client, client_config)
     }
@@ -2788,6 +2797,7 @@ mod tests {
             connection_details: vec![],
             auth_provider: None,
         })
+        .unwrap()
     }
 
     fn config_command_notification(i: usize) -> ControlMessage {
@@ -2947,6 +2957,7 @@ mod tests {
             connection_details: vec![],
             auth_provider: None,
         })
+        .unwrap()
         .with_clients(vec![client_config.clone()]);
         assert_eq!(
             client
@@ -2977,7 +2988,8 @@ mod tests {
             message_processor: MessageProcessor::new(),
             connection_details: vec![],
             auth_provider: None,
-        });
+        })
+        .unwrap();
         let controller = client.controller.clone();
 
         let (tx_a, rx_a) = mpsc::channel(1);
@@ -3448,7 +3460,8 @@ mod tests {
             message_processor: MessageProcessor::new(),
             connection_details: vec![],
             auth_provider: None,
-        });
+        })
+        .unwrap();
         assert!(two_clients.run().await.is_err());
         assert!(
             two_clients
@@ -3476,6 +3489,49 @@ mod tests {
                 "run() accepted the endpoint {endpoint:?}"
             );
         }
+    }
+
+    /// A message processor has a single live controller. Once a controller is
+    /// dropped, for example after `run()` failed, a new one can be built on the
+    /// same message processor, as when `Service::run` is retried.
+    #[tokio::test]
+    async fn control_plane_can_be_rebuilt_after_previous_dropped() {
+        let message_processor = MessageProcessor::new();
+        let settings = |clients: Vec<ClientConfig>| ControlPlaneSettings {
+            id: "rebuilt".to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients,
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: message_processor.clone(),
+            connection_details: vec![],
+            auth_provider: None,
+        };
+
+        let bad = ClientConfig::with_endpoint("foo://localhost:1");
+        let mut first = ControlPlane::new(settings(vec![bad])).unwrap();
+
+        // A second controller cannot register while the first is alive.
+        assert!(matches!(
+            ControlPlane::new(settings(vec![])),
+            Err(ControllerError::DataPlaneRegistration(
+                slim_datapath::errors::DataPathError::ControllerAlreadyRegistered
+            ))
+        ));
+
+        assert!(first.run().await.is_err());
+        drop(first);
+
+        let mut second = ControlPlane::new(settings(vec![])).unwrap();
+        second.run().await.unwrap();
+        assert!(matches!(
+            ControlPlane::new(settings(vec![])),
+            Err(ControllerError::DataPlaneRegistration(
+                slim_datapath::errors::DataPathError::ControllerAlreadyRegistered
+            ))
+        ));
+        second.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -4372,6 +4428,7 @@ mod tests {
             connection_details: vec![],
             auth_provider: None,
         })
+        .unwrap()
         .controller
         .clone()
     }
@@ -4587,7 +4644,8 @@ mod tests {
             message_processor: message_processor.clone(),
             connection_details: vec![],
             auth_provider: None,
-        });
+        })
+        .unwrap();
         // A second controller on the same data plane gets no events.
         assert!(message_processor.register_controller_events().is_none());
         control_plane.run().await.unwrap();
@@ -4634,7 +4692,8 @@ mod tests {
             message_processor: message_processor.clone(),
             connection_details: vec![],
             auth_provider: None,
-        });
+        })
+        .unwrap();
         control_plane.run().await.unwrap();
         let controller = control_plane.controller.clone();
 

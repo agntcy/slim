@@ -119,7 +119,10 @@ impl Config {
         &self.clients
     }
 
-    /// Create a ControlPlane service instance from this configuration
+    /// Create a ControlPlane service instance from this configuration.
+    ///
+    /// Fails if the controller cannot be registered with `message_processor`
+    /// (see [`ControlPlane::new`]).
     pub fn into_service(
         &self,
         node_id: String,
@@ -135,7 +138,7 @@ impl Config {
         // duplicate credentials it already has for a given endpoint.
         dataplane_clients: &[ClientConfig],
         auth_provider: Option<slim_auth::auth_provider::AuthProvider>,
-    ) -> ControlPlane {
+    ) -> Result<ControlPlane, ControllerError> {
         let connection_details = dataplane_servers.iter().map(from_server_config).collect();
 
         ControlPlane::new(ControlPlaneSettings {
@@ -318,14 +321,16 @@ mod tests {
         let domain_name = Some("test-domain".to_string());
         let message_processor = MessageProcessor::new();
 
-        let _control_plane = config.into_service(
-            "test-instance".to_string(),
-            domain_name,
-            message_processor,
-            &[server_config],
-            &[],
-            None,
-        );
+        let _control_plane = config
+            .into_service(
+                "test-instance".to_string(),
+                domain_name,
+                message_processor,
+                &[server_config],
+                &[],
+                None,
+            )
+            .unwrap();
     }
 
     #[test]
