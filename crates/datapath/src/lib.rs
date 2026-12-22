@@ -16,6 +16,7 @@ pub mod tables;
 // `otel_tracing` feature, wasm32 participates in distributed trace propagation
 // via SLIM message metadata (see `slim_tracing` browser init).
 pub mod connection;
+pub mod controller_events;
 pub mod forwarder;
 // Public link-integrity primitives for external transports. Built-in clients
 // use them indirectly through MessageProcessor::connect and internal link
