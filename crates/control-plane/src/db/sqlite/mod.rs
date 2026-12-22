@@ -38,6 +38,73 @@ const MIGRATIONS: EmbeddedMigrations = embed_migrations!("src/db/sqlite/migratio
 // ─── Connection type alias ────────────────────────────────────────────────────
 
 type AsyncSqliteConn = SyncConnectionWrapper<SqliteConnection>;
+type PooledConn = diesel_async::pooled_connection::deadpool::Object<AsyncSqliteConn>;
+
+// ─── Transactions ─────────────────────────────────────────────────────────────
+
+/// A pooled connection inside a `BEGIN IMMEDIATE` transaction, which takes the
+/// write lock before the first read so that a read-then-write cannot interleave
+/// with another writer.
+///
+/// Dropped before [`finish`](Self::finish) ended the transaction, for example
+/// because the caller's future was cancelled, it takes the connection out of
+/// the pool: closing it rolls the transaction back, where returning it would
+/// hand a connection with an open transaction, and the write lock, to the next
+/// user of the pool.
+struct ImmediateTransaction {
+    conn: Option<PooledConn>,
+}
+
+impl ImmediateTransaction {
+    async fn begin(pool: &Pool<AsyncSqliteConn>, context: &'static str) -> Result<Self> {
+        let conn = pool.get().await.map_err(|e| Error::DbError {
+            context,
+            msg: format!("pool: {e}"),
+        })?;
+        let mut tx = Self { conn: Some(conn) };
+        if let Err(e) = tx.conn().batch_execute("BEGIN IMMEDIATE").await {
+            // No transaction was opened: the connection can go back to the pool.
+            drop(tx.conn.take());
+            return Err(Error::DbError {
+                context,
+                msg: format!("begin: {e}"),
+            });
+        }
+        Ok(tx)
+    }
+
+    fn conn(&mut self) -> &mut AsyncSqliteConn {
+        self.conn
+            .as_mut()
+            .expect("the connection is only taken when the transaction ends")
+    }
+
+    /// Commit if `result` is `Ok`, roll back otherwise, and return `result`
+    /// (or the error of the commit).
+    async fn finish<T>(mut self, result: Result<T>, context: &'static str) -> Result<T> {
+        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        match self.conn().batch_execute(end).await {
+            Ok(()) => {
+                drop(self.conn.take());
+                result
+            }
+            // The connection may still be in the transaction: it is dropped
+            // with `self` instead of going back to the pool.
+            Err(e) => result.and(Err(Error::DbError {
+                context,
+                msg: format!("{end}: {e}"),
+            })),
+        }
+    }
+}
+
+impl Drop for ImmediateTransaction {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            drop(PooledConn::take(conn));
+        }
+    }
+}
 
 // ─── SQLite-specific ToSql impls ──────────────────────────────────────────────
 
@@ -100,6 +167,10 @@ pub struct SqliteDb {
 
 impl SqliteDb {
     pub async fn shared(path: &str) -> Result<SharedDb, String> {
+        Ok(Arc::new(Self::open(path).await?))
+    }
+
+    async fn open(path: &str) -> Result<Self, String> {
         // Run embedded migrations on a dedicated sync connection via spawn_blocking.
         // AsyncMigrationHarness::block_in_place requires the multi-threaded runtime,
         // which we cannot guarantee in tests; spawn_blocking works on any runtime.
@@ -146,7 +217,7 @@ impl SqliteDb {
             .build()
             .map_err(|e| format!("failed to build connection pool: {e}"))?;
 
-        Ok(Arc::new(Self { pool }))
+        Ok(Self { pool })
     }
 
     /// Set a route's status (and message) unless it has already been soft-deleted.
@@ -681,6 +752,28 @@ impl DataAccess for SqliteDb {
         Ok(())
     }
 
+    async fn delete_link_if_deleted(&self, link: &Link) -> Result<bool> {
+        let mut conn = self.pool.get().await.map_err(|e| Error::DbError {
+            context: "delete_link_if_deleted pool",
+            msg: e.to_string(),
+        })?;
+        let n = diesel::delete(
+            links::table
+                .filter(links::link_id.eq(&link.link_id))
+                .filter(links::source_node_id.eq(&link.source_node_id))
+                .filter(links::dest_node_id.eq(&link.dest_node_id))
+                .filter(links::dest_endpoint.eq(&link.dest_endpoint))
+                .filter(links::status.eq(LinkStatus::Deleted)),
+        )
+        .execute(&mut conn)
+        .await
+        .map_err(|e| Error::DbError {
+            context: "delete_link_if_deleted",
+            msg: e.to_string(),
+        })?;
+        Ok(n > 0)
+    }
+
     async fn get_link(
         &self,
         link_id: &str,
@@ -779,20 +872,10 @@ impl DataAccess for SqliteDb {
         }
         link.last_updated = SystemTime::now();
         let ts = DbTimestamp::from(link.last_updated);
-        let mut conn = self.pool.get().await.map_err(|e| Error::DbError {
-            context: "find_or_create_link pool",
-            msg: e.to_string(),
-        })?;
-
-        // Use BEGIN IMMEDIATE to acquire a write lock before the SELECT,
+        // BEGIN IMMEDIATE acquires the write lock before the SELECT,
         // preventing TOCTOU races between multiple CP instances.
-        conn.batch_execute("BEGIN IMMEDIATE")
-            .await
-            .map_err(|e| Error::DbError {
-                context: "find_or_create_link begin",
-                msg: e.to_string(),
-            })?;
-
+        let mut tx = ImmediateTransaction::begin(&self.pool, "find_or_create_link").await?;
+        let conn = tx.conn();
         let result = async {
             // Uniqueness depends on whether the link has a known destination node.
             // Unclaimed (dest_node_id empty): unique by (source_node_id, dest_domain)
@@ -803,7 +886,7 @@ impl DataAccess for SqliteDb {
                     .filter(links::source_node_id.eq(&link.source_node_id))
                     .filter(links::dest_domain.eq(&link.dest_domain))
                     .order(links::last_updated.desc())
-                    .first::<Link>(&mut conn)
+                    .first::<Link>(&mut *conn)
                     .await
                     .optional()
                     .map_err(|e| Error::DbError {
@@ -822,7 +905,7 @@ impl DataAccess for SqliteDb {
                                 .and(links::dest_node_id.eq(&link.source_node_id))),
                     )
                     .order(links::last_updated.desc())
-                    .first::<Link>(&mut conn)
+                    .first::<Link>(&mut *conn)
                     .await
                     .optional()
                     .map_err(|e| Error::DbError {
@@ -852,7 +935,7 @@ impl DataAccess for SqliteDb {
                     links::status_msg.eq(&link.status_msg),
                     links::last_updated.eq(ts),
                 ))
-                .execute(&mut conn)
+                .execute(&mut *conn)
                 .await
                 .map_err(|e| Error::DbError {
                     context: "find_or_create_link insert",
@@ -862,16 +945,7 @@ impl DataAccess for SqliteDb {
             Ok((link, true))
         }
         .await;
-
-        let commit_or_rollback = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        conn.batch_execute(commit_or_rollback)
-            .await
-            .map_err(|e| Error::DbError {
-                context: "find_or_create_link commit/rollback",
-                msg: e.to_string(),
-            })?;
-
-        result
+        tx.finish(result, "find_or_create_link").await
     }
 
     async fn get_link_for_source_and_endpoint(
@@ -1034,20 +1108,10 @@ impl DataAccess for SqliteDb {
         claimant_node_id: &str,
     ) -> Result<Option<Link>> {
         let ts = DbTimestamp::from(SystemTime::now());
-        let mut conn = self.pool.get().await.map_err(|e| Error::DbError {
-            context: "reclaim_link pool",
-            msg: e.to_string(),
-        })?;
-
         // BEGIN IMMEDIATE takes the write lock before the SELECT so a
         // concurrent claim or re-claim cannot interleave.
-        conn.batch_execute("BEGIN IMMEDIATE")
-            .await
-            .map_err(|e| Error::DbError {
-                context: "reclaim_link begin",
-                msg: e.to_string(),
-            })?;
-
+        let mut tx = ImmediateTransaction::begin(&self.pool, "reclaim_link").await?;
+        let conn = tx.conn();
         let result = async {
             let previous = links::table
                 .filter(links::link_id.eq(link_id))
@@ -1056,7 +1120,7 @@ impl DataAccess for SqliteDb {
                 .filter(links::dest_node_id.ne(claimant_node_id))
                 .filter(links::status.ne(LinkStatus::Deleted))
                 .order(links::last_updated.desc())
-                .first::<Link>(&mut conn)
+                .first::<Link>(&mut *conn)
                 .await
                 .optional()
                 .map_err(|e| Error::DbError {
@@ -1077,7 +1141,7 @@ impl DataAccess for SqliteDb {
                     .filter(links::dest_endpoint.eq(&previous.dest_endpoint))
                     .filter(links::status.eq(LinkStatus::Deleted)),
             )
-            .execute(&mut conn)
+            .execute(&mut *conn)
             .await
             .map_err(|e| Error::DbError {
                 context: "reclaim_link delete stale",
@@ -1097,7 +1161,7 @@ impl DataAccess for SqliteDb {
                 links::status_msg.eq(""),
                 links::last_updated.eq(ts),
             ))
-            .execute(&mut conn)
+            .execute(&mut *conn)
             .await
             .map_err(|e| Error::DbError {
                 context: "reclaim_link update",
@@ -1107,16 +1171,7 @@ impl DataAccess for SqliteDb {
             Ok(Some(previous))
         }
         .await;
-
-        let commit_or_rollback = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        conn.batch_execute(commit_or_rollback)
-            .await
-            .map_err(|e| Error::DbError {
-                context: "reclaim_link commit/rollback",
-                msg: e.to_string(),
-            })?;
-
-        result
+        tx.finish(result, "reclaim_link").await
     }
 
     // ── Topology (API-managed mode) ───────────────────────────────────────
@@ -1994,6 +2049,98 @@ mod tests {
         let links = db.list_all_links().await.unwrap();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_does_not_replace_a_live_record_of_the_claimant() {
+        let (_f, db) = tmp_db().await;
+        db.add_link(claimed_link("node-b2", LinkStatus::Pending))
+            .await
+            .unwrap();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        // node-b1's record is the one the re-claim would move; node-b2's live
+        // record holds its new key.
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2")
+                .await
+                .is_err()
+        );
+
+        let mut links = db.list_all_links().await.unwrap();
+        links.sort_by(|a, b| a.dest_node_id.cmp(&b.dest_node_id));
+        assert_eq!(links.len(), 2, "the store must be unchanged");
+        assert_eq!(links[0].dest_node_id, "node-b1");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert_eq!(links[1].dest_node_id, "node-b2");
+        assert_eq!(links[1].status, LinkStatus::Pending);
+
+        // The rolled back transaction left the connection usable.
+        assert_eq!(db.get_links_for_node("node-b1").await.unwrap().len(), 1);
+    }
+
+    /// A transaction dropped before it ended (its future was cancelled) is
+    /// rolled back and does not leave a pooled connection holding the write
+    /// lock.
+    #[tokio::test]
+    async fn dropped_transaction_is_rolled_back_and_releases_the_lock() {
+        let f = NamedTempFile::new().unwrap();
+        let db = SqliteDb::open(f.path().to_str().unwrap()).await.unwrap();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        let mut tx = ImmediateTransaction::begin(&db.pool, "test").await.unwrap();
+        diesel::update(links::table)
+            .set(links::status.eq(LinkStatus::Failed))
+            .execute(tx.conn())
+            .await
+            .unwrap();
+        drop(tx);
+
+        // A new transaction gets the lock: neither "cannot start a transaction
+        // within a transaction" on the same connection nor a wait for the lock
+        // on another one (busy_timeout is 30 s).
+        let tx = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ImmediateTransaction::begin(&db.pool, "test"),
+        )
+        .await
+        .expect("the write lock must be free")
+        .unwrap();
+        tx.finish(Ok(()), "test").await.unwrap();
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links[0].status, LinkStatus::Applied, "rolled back");
+    }
+
+    // ── delete_link_if_deleted ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn delete_link_if_deleted_removes_only_a_deleted_record() {
+        let (_f, db) = tmp_db().await;
+        let deleted = claimed_link("node-b1", LinkStatus::Deleted);
+        db.add_link(deleted.clone()).await.unwrap();
+        assert!(db.delete_link_if_deleted(&deleted).await.unwrap());
+        assert!(db.list_all_links().await.unwrap().is_empty());
+        assert!(!db.delete_link_if_deleted(&deleted).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn delete_link_if_deleted_keeps_a_live_record() {
+        let (_f, db) = tmp_db().await;
+        // A snapshot of the soft-deleted record, whose key now holds a live
+        // record (e.g. re-claimed by node-b1 meanwhile).
+        let snapshot = claimed_link("node-b1", LinkStatus::Deleted);
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+        assert!(!db.delete_link_if_deleted(&snapshot).await.unwrap());
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
         assert_eq!(links[0].status, LinkStatus::Applied);
     }
 }

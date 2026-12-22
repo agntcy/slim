@@ -79,6 +79,18 @@ pub trait DataAccess: Send + Sync {
     async fn add_link(&self, link: Link) -> Result<Link>;
     async fn update_link(&self, link: Link) -> Result<()>;
     async fn delete_link(&self, link: &Link) -> Result<()>;
+    /// Atomically hard-delete the record stored under `link`'s key, only if
+    /// that record is soft-deleted (`status == Deleted`).
+    ///
+    /// For callers that act on a snapshot of a soft-deleted link: the key may
+    /// hold a live record by now (for example one re-claimed with
+    /// [`reclaim_link`](Self::reclaim_link)), which an unconditional
+    /// [`delete_link`](Self::delete_link) would remove. The status of `link`
+    /// itself is not looked at.
+    ///
+    /// Returns `Ok(true)` if a record was deleted, `Ok(false)` if the key holds
+    /// no record or a record that is not `Deleted`.
+    async fn delete_link_if_deleted(&self, link: &Link) -> Result<bool>;
     async fn get_link(
         &self,
         link_id: &str,
@@ -147,6 +159,10 @@ pub trait DataAccess: Send + Sync {
     /// `claimant_node_id`, `status` to `Applied`, clears `status_msg` and
     /// re-indexes the record under its new key. `dest_endpoint` is kept, as in
     /// `claim_link`: it is the address the source dials, not the replica.
+    ///
+    /// A soft-deleted record already stored under the new key (from an earlier
+    /// claim by `claimant_node_id`) is replaced. A record under the new key that
+    /// is not soft-deleted makes the call fail and leaves the store unchanged.
     ///
     /// Returns `Ok(Some(link))` with the link as it was **before** the move
     /// (so the caller knows the previous `dest_node_id`), or `Ok(None)` if no

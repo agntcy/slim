@@ -590,6 +590,21 @@ impl DataAccess for InMemoryDb {
         Ok(())
     }
 
+    async fn delete_link_if_deleted(&self, link: &Link) -> Result<bool> {
+        let mut store = self.links.write();
+        let key = link.storage_key();
+        if !store
+            .primary
+            .get(&key)
+            .is_some_and(|stored| stored.status == LinkStatus::Deleted)
+        {
+            return Ok(false);
+        }
+        let removed = store.primary.remove(&key).unwrap();
+        store.index_remove(&removed);
+        Ok(true)
+    }
+
     async fn get_link(
         &self,
         link_id: &str,
@@ -871,21 +886,32 @@ impl DataAccess for InMemoryDb {
             return Ok(None);
         };
 
-        let previous = store.primary.remove(&old_key).unwrap();
-        store.index_remove(&previous);
-
-        let mut link = previous.clone();
+        let mut link = store.primary[&old_key].clone();
         link.dest_node_id = claimant_node_id.to_string();
         link.status = LinkStatus::Applied;
         link.status_msg = String::new();
         link.last_updated = SystemTime::now();
 
         // A soft-deleted record from an earlier claim by this node may hold the
-        // new key; the moved link replaces it.
+        // new key; the moved link replaces it. A live one is a conflict, as the
+        // primary key is in SQLite: leave the store unchanged.
         let new_key = link.storage_key();
-        if let Some(stale) = store.primary.remove(&new_key) {
-            store.index_remove(&stale);
+        match store.primary.get(&new_key) {
+            Some(existing) if existing.status != LinkStatus::Deleted => {
+                return Err(Error::DbError {
+                    context: "reclaim_link",
+                    msg: format!("a live link record already has the key {new_key}"),
+                });
+            }
+            Some(_) => {
+                let stale = store.primary.remove(&new_key).unwrap();
+                store.index_remove(&stale);
+            }
+            None => {}
         }
+
+        let previous = store.primary.remove(&old_key).unwrap();
+        store.index_remove(&previous);
         store.index_add(&link);
         store.primary.insert(new_key, link);
 
@@ -1743,6 +1769,63 @@ mod tests {
         let links = db.list_all_links().await.unwrap();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_does_not_replace_a_live_record_of_the_claimant() {
+        let db = db();
+        let mut live = claimed_link("node-b2", LinkStatus::Pending);
+        live.last_updated = SystemTime::UNIX_EPOCH;
+        db.add_link(live).await.unwrap();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        // node-b1's record is the one the re-claim would move; node-b2's live
+        // record holds its new key.
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2")
+                .await
+                .is_err()
+        );
+
+        let mut links = db.list_all_links().await.unwrap();
+        links.sort_by(|a, b| a.dest_node_id.cmp(&b.dest_node_id));
+        assert_eq!(links.len(), 2, "the store must be unchanged");
+        assert_eq!(links[0].dest_node_id, "node-b1");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert_eq!(links[1].dest_node_id, "node-b2");
+        assert_eq!(links[1].status, LinkStatus::Pending);
+        assert_eq!(db.get_links_for_node("node-b1").await.unwrap().len(), 1);
+    }
+
+    // ── delete_link_if_deleted ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn delete_link_if_deleted_removes_only_a_deleted_record() {
+        let db = db();
+        let deleted = claimed_link("node-b1", LinkStatus::Deleted);
+        db.add_link(deleted.clone()).await.unwrap();
+        assert!(db.delete_link_if_deleted(&deleted).await.unwrap());
+        assert!(db.list_all_links().await.unwrap().is_empty());
+        assert!(db.get_links_for_node("node-b1").await.unwrap().is_empty());
+        // Nothing left under the key.
+        assert!(!db.delete_link_if_deleted(&deleted).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn delete_link_if_deleted_keeps_a_live_record() {
+        let db = db();
+        // A snapshot of the soft-deleted record, whose key now holds a live
+        // record (e.g. re-claimed by node-b1 meanwhile).
+        let snapshot = claimed_link("node-b1", LinkStatus::Deleted);
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+        assert!(!db.delete_link_if_deleted(&snapshot).await.unwrap());
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
         assert_eq!(links[0].status, LinkStatus::Applied);
     }
 }
