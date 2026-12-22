@@ -129,6 +129,38 @@ pub struct MessageProcessor {
     internal: Arc<MessageProcessorInternal>,
 }
 
+/// Deliver the subscription acks received on the controller's Local connection
+/// `conn_id` as [`DataPlaneEvent::SubscriptionAck`]s. Other messages are
+/// dropped. Ends when the connection or the events channel is gone.
+async fn forward_subscription_acks(
+    conn_id: u64,
+    mut rx_conn: mpsc::Receiver<Result<Message, Status>>,
+    tx_events: Sender<DataPlaneEvent>,
+) {
+    loop {
+        let msg = tokio::select! {
+            msg = rx_conn.recv() => msg,
+            _ = tx_events.closed() => break,
+        };
+        match msg {
+            Some(Ok(msg)) if msg.is_subscription_ack() => {
+                let event = DataPlaneEvent::SubscriptionAck(msg.get_subscription_ack().clone());
+                if tx_events.send(event).await.is_err() {
+                    break;
+                }
+            }
+            Some(Ok(msg)) => {
+                debug!(%conn_id, msg_type = ?msg.get_type(), "dropping message sent to the controller");
+            }
+            Some(Err(e)) => {
+                error!(%conn_id, error = %e.chain(), "received error on the controller connection");
+            }
+            None => break,
+        }
+    }
+    debug!(%conn_id, "stopped forwarding subscription acks to the controller");
+}
+
 impl Default for MessageProcessor {
     fn default() -> Self {
         Self::new_with_service_id(String::new(), false)
@@ -324,15 +356,55 @@ impl MessageProcessor {
     /// the controller of this node.
     ///
     /// A node has a single controller: only the first call opens the channel
-    /// and gets the receiver, later calls return `None`.
+    /// and gets the receiver, later calls return `None`. A controller that also
+    /// sends messages into the data plane uses
+    /// [`register_controller`](Self::register_controller) instead.
     pub fn register_controller_events(&self) -> Option<mpsc::Receiver<DataPlaneEvent>> {
+        self.open_controller_events().map(|(_, rx)| rx)
+    }
+
+    /// Open the controller events channel, keeping its sender. Returns `None`
+    /// if it is already open.
+    fn open_controller_events(
+        &self,
+    ) -> Option<(Sender<DataPlaneEvent>, mpsc::Receiver<DataPlaneEvent>)> {
         let mut tx_guard = self.internal.tx_controller_events.write();
         if tx_guard.is_some() {
             return None;
         }
         let (tx, rx) = mpsc::channel(CONTROLLER_EVENTS_CHANNEL_CAPACITY);
-        *tx_guard = Some(tx);
-        Some(rx)
+        *tx_guard = Some(tx.clone());
+        Some((tx, rx))
+    }
+
+    /// Connect the controller of this node to the data plane.
+    ///
+    /// Registers a Local connection for the controller and returns the sender
+    /// the controller uses to inject its messages into the data plane, together
+    /// with the single channel on which it receives [`DataPlaneEvent`]s. The
+    /// [`SubscriptionAck`](DataPlaneEvent::SubscriptionAck)s the data plane
+    /// sends back on the Local connection arrive on that same channel.
+    ///
+    /// A node has a single controller: only the first call gets the events of
+    /// the data plane. The channel returned by later calls only carries the
+    /// subscription acks of their own connection.
+    #[allow(clippy::type_complexity)]
+    pub fn register_controller(
+        &self,
+    ) -> Result<
+        (
+            Sender<Result<Message, Status>>,
+            mpsc::Receiver<DataPlaneEvent>,
+        ),
+        DataPathError,
+    > {
+        let (conn_id, tx_conn, rx_conn) = self.register_local_connection(true)?;
+        let (tx_events, rx_events) = self.open_controller_events().unwrap_or_else(|| {
+            debug!(%conn_id, "data plane events already go to another controller");
+            mpsc::channel(CONTROLLER_EVENTS_CHANNEL_CAPACITY)
+        });
+        crate::runtime::spawn(forward_subscription_acks(conn_id, rx_conn, tx_events));
+        Ok((tx_conn, rx_events))
     }
 
     fn get_tx_controller_events(&self) -> Option<Sender<DataPlaneEvent>> {
@@ -2884,6 +2956,109 @@ mod tests {
         let processor = MessageProcessor::new();
         assert!(processor.register_controller_events().is_some());
         assert!(processor.register_controller_events().is_none());
+    }
+
+    /// The acks of the subscriptions the controller sends arrive on the same
+    /// channel as the data plane events. A later controller only gets the acks
+    /// of its own subscriptions.
+    #[tokio::test]
+    async fn test_register_controller_delivers_acks_with_events() {
+        let processor = MessageProcessor::new();
+        let (tx_ctrl, mut events) = processor.register_controller().unwrap();
+        assert!(processor.register_controller_events().is_none());
+        let (app_conn, _tx_app, _rx_app) = processor.register_local_connection(false).unwrap();
+
+        let source = ProtoName::from_strings(["org", "ns", "app"]).with_id(1);
+        let subscribe = |name: &str, ack_id: u64| {
+            Message::builder()
+                .source(source.clone())
+                .destination(ProtoName::from_strings(["org", "ns", name]).with_id(2))
+                .incoming_conn(app_conn)
+                .subscription_id(ack_id)
+                .build_subscribe()
+                .unwrap()
+        };
+
+        tx_ctrl.send(Ok(subscribe("svc-a", 7))).await.unwrap();
+        let mut received = vec![next_event(&mut events).await, next_event(&mut events).await];
+        received.sort_by_key(|e| matches!(e, DataPlaneEvent::SubscriptionAck(_)));
+        assert_eq!(
+            received,
+            vec![
+                DataPlaneEvent::LocalSubscription {
+                    change: SubscriptionChange::Added,
+                    name: ProtoName::from_strings(["org", "ns", "svc-a"]).with_id(2),
+                },
+                DataPlaneEvent::SubscriptionAck(ProtoSubscriptionAck {
+                    subscription_id: 7,
+                    success: true,
+                    error: String::new(),
+                }),
+            ]
+        );
+
+        // A second controller gets its acks, and no data plane events.
+        let (tx_other, mut other_events) = processor.register_controller().unwrap();
+        tx_other.send(Ok(subscribe("svc-b", 8))).await.unwrap();
+        assert!(matches!(
+            next_event(&mut other_events).await,
+            DataPlaneEvent::SubscriptionAck(ProtoSubscriptionAck {
+                subscription_id: 8,
+                success: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_event(&mut events).await,
+            DataPlaneEvent::LocalSubscription {
+                change: SubscriptionChange::Added,
+                ..
+            }
+        ));
+        assert!(other_events.try_recv().is_err());
+    }
+
+    /// Only subscription acks are forwarded; the task ends with the connection.
+    #[tokio::test]
+    async fn test_forward_subscription_acks_drops_other_messages() {
+        let (tx_conn, rx_conn) = mpsc::channel(4);
+        let (tx_events, mut events) = mpsc::channel(4);
+        let task = tokio::spawn(forward_subscription_acks(1, rx_conn, tx_events));
+
+        let publish = Message::builder()
+            .source(ProtoName::from_strings(["org", "ns", "a"]).with_id(1))
+            .destination(ProtoName::from_strings(["org", "ns", "b"]).with_id(2))
+            .application_payload("text/plain", b"hi".to_vec())
+            .build_publish()
+            .unwrap();
+        tx_conn.send(Ok(publish)).await.unwrap();
+        tx_conn
+            .send(Err(Status::internal("connection error")))
+            .await
+            .unwrap();
+        tx_conn
+            .send(Ok(Message::builder().build_subscription_ack(
+                3,
+                false,
+                "rejected".to_string(),
+            )))
+            .await
+            .unwrap();
+        drop(tx_conn);
+
+        assert_eq!(
+            next_event(&mut events).await,
+            DataPlaneEvent::SubscriptionAck(ProtoSubscriptionAck {
+                subscription_id: 3,
+                success: false,
+                error: "rejected".to_string(),
+            })
+        );
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("forwarding task did not end")
+            .unwrap();
+        assert!(events.recv().await.is_none());
     }
 
     #[tokio::test]

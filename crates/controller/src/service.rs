@@ -36,9 +36,7 @@ use slim_config::client::{
 };
 use slim_config::grpc::client::AuthenticationConfig as ClientAuthenticationConfig;
 use slim_config::server::AuthenticationConfig;
-use slim_datapath::api::{
-    MessageType::SubscriptionAck as SubscriptionAckType, ProtoMessage as DataPlaneMessage,
-};
+use slim_datapath::api::ProtoMessage as DataPlaneMessage;
 use slim_datapath::api::{NameId, ProtoName};
 use slim_datapath::controller_events::{DataPlaneEvent, SubscriptionChange};
 use slim_datapath::message_processing::MessageProcessor;
@@ -253,14 +251,10 @@ pub struct ControlPlane {
     /// controller
     controller: ControllerService,
 
-    /// channel to receive message from the datapath
-    /// to be used in listen_from_data_plane
-    rx_slim_option: Option<mpsc::Receiver<Result<DataPlaneMessage, Status>>>,
-
-    /// channel to receive events from the datapath, to be used in
-    /// listen_from_data_plane. `None` once the listener started, or if another
-    /// controller already registered for the events of this message processor.
-    rx_events_option: Option<mpsc::Receiver<DataPlaneEvent>>,
+    /// channel to receive events (subscription acks included) from the
+    /// datapath, to be used in listen_from_data_plane. `None` once the listener
+    /// started.
+    rx: Option<mpsc::Receiver<DataPlaneEvent>>,
 }
 
 /// ControllerServiceInternal implements Drop trait to cancel all running listeners and
@@ -399,17 +393,6 @@ pub(crate) fn from_server_config(server_config: &ServerConfig) -> ConnectionDeta
     }
 }
 
-/// Wait for the next event from the data plane. Never resolves when there is no
-/// events channel.
-async fn next_data_plane_event(
-    events: &mut Option<mpsc::Receiver<DataPlaneEvent>>,
-) -> Option<DataPlaneEvent> {
-    match events {
-        Some(rx) => rx.recv().await,
-        None => std::future::pending().await,
-    }
-}
-
 /// ControlPlane implements the service trait for the controller service.
 impl ControlPlane {
     /// Create a new ControlPlane service instance
@@ -425,17 +408,9 @@ impl ControlPlane {
     /// # Returns
     /// A new instance of ControlPlane.
     pub fn new(config: ControlPlaneSettings) -> Self {
-        // create local connection with the message processor
-        let (_, tx_slim, rx_slim) = config
-            .message_processor
-            .register_local_connection(true)
-            .unwrap();
-
-        // receive the events the data plane sends to the controller
-        let rx_events = config.message_processor.register_controller_events();
-        if rx_events.is_none() {
-            debug!("data plane events already go to another controller");
-        }
+        // connect to the message processor: send messages into the data plane
+        // with tx_slim, receive its events on rx
+        let (tx_slim, rx) = config.message_processor.register_controller().unwrap();
 
         let (signal, watch) = drain::channel();
 
@@ -466,8 +441,7 @@ impl ControlPlane {
                 }),
             },
             drain_signal: parking_lot::RwLock::new(Some(signal)),
-            rx_slim_option: Some(rx_slim),
-            rx_events_option: rx_events,
+            rx: Some(rx),
         }
     }
 
@@ -495,11 +469,7 @@ impl ControlPlane {
     /// register in the background, retrying with the configured backoff, so an
     /// unreachable or rejecting control plane is only reported in the logs.
     pub async fn run(&mut self) -> Result<(), ControllerError> {
-        let rx = self
-            .rx_slim_option
-            .take()
-            .ok_or(ControllerError::AlreadyStarted)?;
-        let events = self.rx_events_option.take();
+        let rx = self.rx.take().ok_or(ControllerError::AlreadyStarted)?;
 
         // Collect servers to avoid borrowing self both mutably and immutably
         let servers = self.servers.clone();
@@ -527,7 +497,7 @@ impl ControlPlane {
             self.run_client(client).await?;
         }
 
-        self.listen_from_data_plane(rx, events).await?;
+        self.listen_from_data_plane(rx).await?;
 
         Ok(())
     }
@@ -586,8 +556,7 @@ impl ControlPlane {
 
     async fn listen_from_data_plane(
         &mut self,
-        mut rx: mpsc::Receiver<Result<DataPlaneMessage, Status>>,
-        mut events: Option<mpsc::Receiver<DataPlaneEvent>>,
+        mut rx: mpsc::Receiver<DataPlaneEvent>,
     ) -> Result<(), ControllerError> {
         let cancellation_token = CancellationToken::new();
         let cancellation_token_clone = cancellation_token.clone();
@@ -609,41 +578,14 @@ impl ControlPlane {
             let mut drain_fut = std::pin::pin!(watch.signaled());
             loop {
                 tokio::select! {
-                    next = rx.recv() => {
-                        match next {
-                            Some(res) => {
-                                match res {
-                                    Ok(msg) => {
-                                        debug!("Received message {:?} from data plane", msg);
-                                        match msg.get_type() {
-                                            SubscriptionAckType(_) => {
-                                                controller.inner.subscription_manager.resolve_ack(msg.get_subscription_ack());
-                                            }
-                                            _ => {
-                                                debug!("Ignoring unexpected message type from dataplane: {:?}", msg.get_type());
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        error!(error = %e.chain(), "received error from the data plane");
-                                        continue;
-                                    }
-                                }
-                            }
-                            None => {
-                                debug!("Data plane receiver channel closed.");
-                                break;
-                            }
-                        }
-                    }
-                    event = next_data_plane_event(&mut events) => {
+                    event = rx.recv() => {
                         match event {
                             Some(event) => {
                                 controller.handle_data_plane_event(event, &clients).await;
                             }
                             None => {
                                 debug!("Data plane events channel closed.");
-                                events = None;
+                                break;
                             }
                         }
                     }
@@ -1749,6 +1691,9 @@ impl ControllerService {
             }
             DataPlaneEvent::LinkNegotiated { link_id, .. } => {
                 self.handle_link_received(link_id, clients).await;
+            }
+            DataPlaneEvent::SubscriptionAck(ack) => {
+                self.inner.subscription_manager.resolve_ack(&ack);
             }
         }
     }
@@ -4670,6 +4615,46 @@ mod tests {
             queued_commands(&controller),
             vec![(vec![name], vec![], vec![])]
         );
+
+        control_plane.shutdown().await.unwrap();
+    }
+
+    /// The ack of a subscription the controller sends reaches the
+    /// SubscriptionManager through the data plane events channel.
+    #[tokio::test]
+    async fn test_controller_receives_subscription_acks() {
+        let message_processor = MessageProcessor::new();
+        let mut control_plane = ControlPlane::new(ControlPlaneSettings {
+            id: "acks-node".to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients: vec![],
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: message_processor.clone(),
+            connection_details: vec![],
+            auth_provider: None,
+        });
+        control_plane.run().await.unwrap();
+        let controller = control_plane.controller.clone();
+
+        let (conn, _tx_app, _rx_app) = message_processor.register_local_connection(false).unwrap();
+        let name = event_name("acked-service");
+        let sub = DataPlaneMessage::builder()
+            .source(name.clone().with_id(NameId::NULL_COMPONENT))
+            .destination(name)
+            .identity("")
+            .flags(SlimHeaderFlags::default().with_recv_from(conn))
+            .build_subscribe()
+            .unwrap();
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            controller.send_subscribe_message_with_ack(sub),
+        )
+        .await
+        .expect("subscription ack not delivered to the controller");
+        assert!(result.is_ok(), "subscription failed: {result:?}");
 
         control_plane.shutdown().await.unwrap();
     }

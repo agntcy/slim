@@ -3,14 +3,15 @@
 
 //! Events the data plane reports to the controller running in the same node.
 //!
-//! These events never leave the process. The controller receives them on the
-//! channel returned by
-//! [`MessageProcessor::register_controller_events`](crate::message_processing::MessageProcessor::register_controller_events)
+//! These events never leave the process. The controller receives them, and the
+//! acks of the subscriptions it sends, on the single channel returned by
+//! [`MessageProcessor::register_controller`](crate::message_processing::MessageProcessor::register_controller)
 //! and decides what to tell the control plane. New kinds of events are added as
 //! new [`DataPlaneEvent`] variants.
 
 use crate::api::ProtoName;
 use crate::api::ProtoSubscribeType as SubscribeType;
+use crate::api::ProtoSubscriptionAck;
 use crate::api::ProtoUnsubscribeType as UnsubscribeType;
 use crate::api::proto::dataplane::v1::Message;
 
@@ -45,7 +46,7 @@ impl TryFrom<&Message> for SubscriptionChange {
 }
 
 /// An event sent by the data plane to the controller of the same node.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DataPlaneEvent {
     /// A subscribe or unsubscribe from a local application gave `name` its
     /// first subscriber or removed its last one.
@@ -73,4 +74,8 @@ pub enum DataPlaneEvent {
     /// Link negotiation completed for the incoming Remote connection
     /// `conn_index`.
     LinkNegotiated { conn_index: u64, link_id: String },
+
+    /// The data plane acknowledged a subscribe or unsubscribe the controller
+    /// sent with an ack id.
+    SubscriptionAck(ProtoSubscriptionAck),
 }
