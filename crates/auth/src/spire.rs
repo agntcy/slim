@@ -709,6 +709,13 @@ impl TokenProvider for SpireIdentityManager {
         self.signature_keys = (identity.signature_secret_key, identity.signature_public_key);
         Ok(self)
     }
+
+    fn credential_expires_at(&self) -> Option<std::time::SystemTime> {
+        let svid = self.get_jwt_svid().ok()?;
+        decode_jwt_expiry_unverified(svid.token())
+            .ok()
+            .map(crate::traits::unix_time)
+    }
 }
 
 // Decode JWT expiry (seconds since epoch) without verifying signature and audience.
@@ -826,6 +833,15 @@ impl Verifier for SpireIdentityManager {
 
     async fn get_public_key(&self, token: impl AsRef<str> + Send) -> Result<Vec<u8>, AuthError> {
         crate::traits::public_key_from_claims(self, token).await
+    }
+
+    fn member_credential_expires_at(
+        &self,
+        token: impl AsRef<str>,
+    ) -> Option<std::time::SystemTime> {
+        decode_jwt_expiry_unverified(token.as_ref())
+            .ok()
+            .map(crate::traits::unix_time)
     }
 
     fn get_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {

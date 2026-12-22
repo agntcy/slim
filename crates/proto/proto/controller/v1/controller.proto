@@ -162,6 +162,8 @@ message RegisterNodeResponse {
   // Current desired state for the node — connections to maintain and routes to set.
   repeated Connection connections = 3;
   repeated Route routes = 4;
+  // Set together with success=false. Human-readable rejection reason.
+  string reason = 5;
 }
 
 message DeregisterNodeRequest {

@@ -5,6 +5,7 @@ mod common;
 pub mod completion_handle;
 pub mod context;
 pub mod controller_sender;
+mod credential_renewal;
 pub mod errors;
 pub(crate) mod identity_check;
 
@@ -54,6 +55,24 @@ pub mod fuzzing {
     pub use crate::errors::SessionError;
     pub use crate::persistence::decode_name_fuzz as decode_name;
     pub use crate::persistence::decode_participant_fuzz as decode_participant;
+}
+
+/// Test-only surface for other crates' tests, behind the `testing` feature (off
+/// by default). Not covered by semver.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod testing {
+    use slim_datapath::api::ProtoMessage as Message;
+
+    use crate::errors::SessionError;
+
+    /// Signs a control message as a peer's session would before sending it.
+    pub fn sign_control_message<P>(msg: &mut Message, signer: &P) -> Result<(), SessionError>
+    where
+        P: slim_auth::traits::TokenProvider,
+    {
+        crate::session_controller::sign_outbound_control_message(msg, signer)
+    }
 }
 
 // Traits

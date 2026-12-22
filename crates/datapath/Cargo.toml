@@ -1,6 +1,6 @@
 [package]
 name = "agntcy-slim-datapath"
-version = "0.20.1"
+version = "0.20.3"
 edition = { workspace = true }
 license = { workspace = true }
 description = "Core data plane functionality for SLIM"
@@ -47,7 +47,6 @@ twox-hash = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-agntcy-slim-tracing = { workspace = true }
 aws-lc-rs = { workspace = true }
 display-error-chain = { workspace = true }
 drain = { workspace = true }

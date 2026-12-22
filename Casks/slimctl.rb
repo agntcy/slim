@@ -1,17 +1,14 @@
 cask "slimctl" do
-  version "3.5.2"
+  version "3.6.1"
 
-  if Hardware::CPU.intel?
-    sha256 "5c1b696850a3fad076b7e0e261c55fef1ec149b945ce53af28075365685dabc0"
-    url "https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-amd64.tar.gz"
-  else
-    sha256 "45539bc1f087d9a1364672c5e94b22314a63caf0ca6b376574b487bdb5ad09f6"
-    url "https://github.com/agntcy/slim/releases/download/slimctl-v3.5.2/slimctl-darwin-arm64.tar.gz"
-  end
+  sha256 "1b5a70234e7883be2d2c97d3782d553f12ca72ced7cc05e9bff0237f6a3df512"
+  url "https://github.com/agntcy/slim/releases/download/slimctl-v3.6.1/slimctl-darwin-arm64.tar.gz"
 
   name "slimctl"
   desc "A CLI tool for managing SLIM Devices"
   homepage "https://github.com/agntcy/slim"
+
+  depends_on arch: :arm64
 
   binary "slimctl"
 

@@ -6,3 +6,5 @@ pub mod compression;
 pub mod headers_middleware;
 pub mod proxy;
 pub mod server;
+#[cfg(windows)]
+mod unix_windows;

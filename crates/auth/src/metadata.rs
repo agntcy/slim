@@ -536,7 +536,7 @@ impl From<&MetadataValue> for prost_types::Value {
 
 #[cfg(test)]
 mod tests {
-    use std::f64;
+    use std::f64::consts::PI;
 
     use super::*;
     use serde_json::{Value, json};
@@ -548,7 +548,7 @@ mod tests {
         m.insert("b", true);
         m.insert("i", 42i64);
         m.insert("u", 7u64);
-        m.insert("f", std::f64::consts::PI);
+        m.insert("f", PI);
 
         assert!(matches!(m.get("s"), Some(MetadataValue::String(v)) if v == "hello"));
         assert!(matches!(m.get("b"), Some(MetadataValue::Bool(v)) if *v));
@@ -661,9 +661,9 @@ mod tests {
         let vu: MetadataValue = 10u64.into();
         assert_eq!(u64::try_from(vu.clone()).unwrap(), 10);
         assert_eq!(i64::try_from(vu.clone()).unwrap(), 10);
-        let vf: MetadataValue = f64::consts::PI.into();
+        let vf: MetadataValue = PI.into();
         let f = f64::try_from(vf.clone()).unwrap();
-        assert!((f - f64::consts::PI).abs() < 1e-10);
+        assert!((f - PI).abs() < 1e-10);
     }
 
     #[test]

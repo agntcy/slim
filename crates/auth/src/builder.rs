@@ -527,19 +527,25 @@ impl JwtBuilder<state::WithPublicKey> {
 
 // Implementation for the WithToken state
 impl JwtBuilder<state::WithToken> {
+    fn read_token_file(file: &str) -> String {
+        std::fs::read_to_string(file)
+            .expect("error reading token file")
+            .trim()
+            .to_owned()
+    }
+
     /// Transition to the final state after setting required information.
     pub fn build(self) -> Result<StaticTokenProvider, AuthError> {
         // Setup file watcher
-        let static_token = std::fs::read_to_string(self.token_file.as_ref().unwrap())
-            .expect("error reading token file");
-        let static_token = Arc::new(RwLock::new(static_token));
+        let token_file = self.token_file.as_ref().unwrap();
+        let static_token = Arc::new(RwLock::new(Self::read_token_file(token_file)));
 
         let token_clone = static_token.clone();
         let mut w = FileWatcher::create_watcher(move |file: &str| {
-            let token = std::fs::read_to_string(file).expect("error reading token file");
+            let token = Self::read_token_file(file);
             *token_clone.as_ref().write() = token;
         });
-        w.add_file(self.token_file.as_ref().unwrap())?;
+        w.add_file(token_file)?;
 
         // Create new Jwt instance
         Ok(SignerJwt::new(
@@ -768,14 +774,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_static_token_provider() {
+    async fn test_static_token_provider_trims_file_on_load_and_reload() {
         // Set crypto provider
         initialize_crypto_provider();
 
-        let tokenvalue = "thecontent";
-
         let file_path = temp_file_path("token");
-        create_file(&file_path, tokenvalue).unwrap();
+        create_file(&file_path, "initial-token\n").unwrap();
         let file_name = file_path.to_string_lossy().to_string();
 
         let provider = JwtBuilder::new()
@@ -786,23 +790,19 @@ mod tests {
             .build()
             .unwrap();
 
-        // check the content of the token
-        let token = provider.get_token().unwrap();
-        assert_eq!(token, tokenvalue);
+        assert_eq!(provider.get_token().unwrap(), "initial-token");
 
-        // Modify the file
-        let new_token_value = "thenewcontent";
-        create_file(&file_path, new_token_value).unwrap();
+        create_file(&file_path, " \trotated-token \r\n").unwrap();
+        let reload = tokio::time::timeout(Duration::from_secs(5), async {
+            while provider.get_token().unwrap() != "rotated-token" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
 
-        // let's wait 100ms for the modification to take place and the file
-        // watcher to update the token
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        // Let's check the token again
-        let token = provider.get_token().unwrap();
-        assert_eq!(token, new_token_value);
-
+        drop(provider);
         delete_file(&file_path);
+        reload.expect("file watcher did not load the trimmed token");
     }
 
     #[tokio::test]

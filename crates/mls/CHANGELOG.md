@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1](https://github.com/agntcy/slim/compare/slim-mls-v0.7.0...slim-mls-v0.7.1) - 2026-12-21
+
+### Other
+
+- updated the following local packages: agntcy-slim-version, agntcy-slim-auth
+
+## [0.7.0](https://github.com/agntcy/slim/compare/slim-mls-v0.6.2...slim-mls-v0.7.0) - 2026-12-17
+
+### Added
+
+- *(session)* renew the credential in a member's leaf before it expires ([#2515](https://github.com/agntcy/slim/pull/2515))
+- *(mls)* let a verifier accept expired credentials of existing members ([#2509](https://github.com/agntcy/slim/pull/2509))
+
+### Fixed
+
+- *(mls)* sign a key package and a new group with a credential minted when they are made ([#2514](https://github.com/agntcy/slim/pull/2514))
+
+### Other
+
+- *(deps)* lock file maintenance ([#2492](https://github.com/agntcy/slim/pull/2492))
+
 ## [0.6.2](https://github.com/agntcy/slim/compare/slim-mls-v0.6.1...slim-mls-v0.6.2) - 2026-11-26
 
 ### Other

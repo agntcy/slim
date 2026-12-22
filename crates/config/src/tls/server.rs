@@ -274,7 +274,11 @@ impl TlsServerConfig {
                     .await?
                     .finish()?;
 
-                WebPkiClientVerifier::builder(root_store.into()).build()?
+                WebPkiClientVerifier::builder_with_provider(
+                    root_store.into(),
+                    config_builder.crypto_provider().clone(),
+                )
+                .build()?
             }
         };
 

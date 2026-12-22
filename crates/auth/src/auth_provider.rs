@@ -66,6 +66,7 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -340,6 +341,19 @@ impl TokenProvider for AuthProvider {
         }
     }
 
+    fn credential_expires_at(&self) -> Option<SystemTime> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            AuthProvider::JwtSigner(signer) => signer.credential_expires_at(),
+            #[cfg(not(target_arch = "wasm32"))]
+            AuthProvider::StaticToken(provider) => provider.credential_expires_at(),
+            AuthProvider::SharedSecret(secret) => secret.credential_expires_at(),
+            #[cfg(all(not(target_family = "windows"), not(target_arch = "wasm32")))]
+            AuthProvider::Spire(spire) => spire.credential_expires_at(),
+            AuthProvider::Custom(custom) => custom.expires_at(),
+        }
+    }
+
     fn with_restored_identity(self, identity: ExportedIdentity) -> Result<Self, AuthError> {
         Ok(match self {
             #[cfg(not(target_arch = "wasm32"))]
@@ -426,6 +440,22 @@ impl Verifier for AuthVerifier {
         public_key: &[u8],
     ) -> Result<(), AuthError> {
         dispatch_verifier!(self, v => v.verify_key_binding(token, public_key))
+    }
+
+    fn get_member_subject(&self, token: impl AsRef<str>) -> Result<String, AuthError> {
+        dispatch_verifier!(self, v => v.get_member_subject(token))
+    }
+
+    fn verify_member_key_binding(
+        &self,
+        token: impl AsRef<str>,
+        public_key: &[u8],
+    ) -> Result<(), AuthError> {
+        dispatch_verifier!(self, v => v.verify_member_key_binding(token, public_key))
+    }
+
+    fn member_credential_expires_at(&self, token: impl AsRef<str>) -> Option<SystemTime> {
+        dispatch_verifier!(self, v => v.member_credential_expires_at(token))
     }
 }
 
@@ -602,6 +632,48 @@ mod tests {
             }
             _ => panic!("Expected SharedSecret variant"),
         }
+    }
+
+    #[test]
+    fn a_members_credential_expiry_goes_through_the_built_in_verifiers() {
+        let provider = AuthProvider::shared_secret_from_str("test-id", TEST_SECRET).unwrap();
+        let verifier = AuthVerifier::shared_secret_from_str("test-id", TEST_SECRET).unwrap();
+        let token = provider.get_token().unwrap();
+
+        let expiry = verifier.member_credential_expires_at(&token).unwrap();
+        let issued = provider.credential_expires_at().unwrap();
+        assert!(
+            issued.duration_since(expiry).unwrap_or_default() <= std::time::Duration::from_secs(1)
+        );
+        assert_eq!(verifier.member_credential_expires_at("not-a-token"), None);
+    }
+
+    #[test]
+    fn credential_expiry_goes_through_the_built_in_variants() {
+        let window = AuthProvider::shared_secret_from_str("test-id", TEST_SECRET).unwrap();
+        assert!(window.credential_expires_at().is_some());
+
+        let signer = AuthProvider::jwt_signer(
+            JwtBuilder::new()
+                .issuer("issuer")
+                .audience(&["audience"])
+                .subject("subject")
+                .private_key(&Key {
+                    algorithm: Algorithm::HS256,
+                    format: KeyFormat::Pem,
+                    key: KeyData::Data("secret".to_string()),
+                })
+                .token_duration(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap(),
+        );
+        let remaining = signer
+            .credential_expires_at()
+            .unwrap()
+            .duration_since(SystemTime::now())
+            .unwrap();
+        assert!(remaining <= std::time::Duration::from_secs(30));
+        assert!(remaining >= std::time::Duration::from_secs(28));
     }
 
     #[test]
@@ -824,5 +896,51 @@ mod tests {
             verifier.verify_key_binding(&token, b"another-key"),
             Err(AuthError::PublicKeyMismatch { .. })
         ));
+    }
+
+    /// A `did:key` identity is a `VerifierJwt`: its member variants have to come out of
+    /// `AuthVerifier` as the `VerifierJwt` implements them.
+    #[test]
+    fn a_jwt_verifier_that_takes_lapsed_members_does_so_through_auth_verifier() {
+        use base64::Engine as _;
+        use jsonwebtoken::{EncodingKey, Header, encode};
+
+        let key = Key {
+            algorithm: Algorithm::HS256,
+            format: KeyFormat::Pem,
+            key: KeyData::Data("secret-key".to_string()),
+        };
+        let build = || {
+            JwtBuilder::new()
+                .issuer("iss")
+                .audience(&["aud"])
+                .public_key(&key)
+                .build()
+                .unwrap()
+        };
+        let pubkey = base64::engine::general_purpose::STANDARD.encode(b"mls-key");
+        let lapsed = encode(
+            &Header::new(Algorithm::HS256),
+            &serde_json::json!({
+                "iss": "iss", "aud": ["aud"], "sub": "alice", "exp": 1, "pubkey": pubkey,
+            }),
+            &EncodingKey::from_secret(b"secret-key"),
+        )
+        .unwrap();
+
+        let lenient = AuthVerifier::jwt_verifier(build().with_lapsed_members());
+        assert!(lenient.get_subject(&lapsed).is_err());
+        assert_eq!(lenient.get_member_subject(&lapsed).unwrap(), "alice");
+        lenient
+            .verify_member_key_binding(&lapsed, b"mls-key")
+            .unwrap();
+
+        let strict = AuthVerifier::jwt_verifier(build());
+        assert!(strict.get_member_subject(&lapsed).is_err());
+        assert!(
+            strict
+                .verify_member_key_binding(&lapsed, b"mls-key")
+                .is_err()
+        );
     }
 }

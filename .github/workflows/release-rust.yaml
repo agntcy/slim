@@ -46,7 +46,7 @@ jobs:
         uses: ./.github/actions/setup-rust
       - name: Run release-plz
         id: release-plz
-        uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release
           manifest_path: ./Cargo.toml
@@ -134,10 +134,6 @@ jobs:
             target: aarch64-pc-windows-msvc
             archive: windows-arm64
             build-tool: cargo
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            archive: darwin-amd64
-            build-tool: cargo
           - runner: macos-15
             target: aarch64-apple-darwin
             archive: darwin-arm64
@@ -188,7 +184,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Two explicit patterns rather than one glob: excludes any
       # .sigstore.json/.intoto.jsonl sidecars already on the release from a
@@ -292,7 +288,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#slimctl-v}" >> "$GITHUB_OUTPUT"
 
-      - name: Compute SHA256 for darwin archives
+      - name: Compute SHA256 for the darwin archive
         id: sha256
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -300,18 +296,15 @@ jobs:
         run: |
           set -euo pipefail
           gh release download "$TAG" \
-            --pattern "slimctl-darwin-*.tar.gz" \
+            --pattern "slimctl-darwin-arm64.tar.gz" \
             --dir /tmp/slimctl-release
-          AMD64_SHA=$(shasum -a 256 /tmp/slimctl-release/slimctl-darwin-amd64.tar.gz | cut -d' ' -f1)
           ARM64_SHA=$(shasum -a 256 /tmp/slimctl-release/slimctl-darwin-arm64.tar.gz | cut -d' ' -f1)
-          echo "amd64=$AMD64_SHA" >> "$GITHUB_OUTPUT"
           echo "arm64=$ARM64_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Create Homebrew cask
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
-          AMD64_SHA: ${{ steps.sha256.outputs.amd64 }}
           ARM64_SHA: ${{ steps.sha256.outputs.arm64 }}
         run: |
           mkdir -p ./Casks
@@ -319,17 +312,14 @@ jobs:
           cask "slimctl" do
             version "${VERSION}"
 
-            if Hardware::CPU.intel?
-              sha256 "${AMD64_SHA}"
-              url "https://github.com/agntcy/slim/releases/download/${TAG}/slimctl-darwin-amd64.tar.gz"
-            else
-              sha256 "${ARM64_SHA}"
-              url "https://github.com/agntcy/slim/releases/download/${TAG}/slimctl-darwin-arm64.tar.gz"
-            end
+            sha256 "${ARM64_SHA}"
+            url "https://github.com/agntcy/slim/releases/download/${TAG}/slimctl-darwin-arm64.tar.gz"
 
             name "slimctl"
             desc "A CLI tool for managing SLIM Devices"
             homepage "https://github.com/agntcy/slim"
+
+            depends_on arch: :arm64
 
             binary "slimctl"
 
@@ -416,7 +406,7 @@ jobs:
         # shipped, so this is safe to run on every push.
         run: cargo publish --dry-run -p agntcy-slim-version
       - name: Run release-plz
-        uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release-pr
           manifest_path: ./Cargo.toml

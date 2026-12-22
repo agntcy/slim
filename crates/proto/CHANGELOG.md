@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/agntcy/slim/compare/slim-proto-v0.9.2...slim-proto-v0.10.0) - 2026-12-21
+
+### Other
+
+- *(controller)* retry control plane registration with backoff ([#2545](https://github.com/agntcy/slim/pull/2545))
+
+## [0.9.2](https://github.com/agntcy/slim/compare/slim-proto-v0.9.1...slim-proto-v0.9.2) - 2026-12-17
+
+### Other
+
+- updated the following local packages: agntcy-slim-config
+
 ## [0.9.1](https://github.com/agntcy/slim/compare/slim-proto-v0.9.0...slim-proto-v0.9.1) - 2026-11-26
 
 ### Other
