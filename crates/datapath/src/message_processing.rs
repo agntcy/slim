@@ -385,9 +385,8 @@ impl MessageProcessor {
     /// [`SubscriptionAck`](DataPlaneEvent::SubscriptionAck)s the data plane
     /// sends back on the Local connection arrive on that same channel.
     ///
-    /// A node has a single controller: only the first call gets the events of
-    /// the data plane. The channel returned by later calls only carries the
-    /// subscription acks of their own connection.
+    /// A node has a single controller: a second call fails with
+    /// [`DataPathError::ControllerAlreadyRegistered`].
     #[allow(clippy::type_complexity)]
     pub fn register_controller(
         &self,
@@ -398,11 +397,17 @@ impl MessageProcessor {
         ),
         DataPathError,
     > {
-        let (conn_id, tx_conn, rx_conn) = self.register_local_connection(true)?;
-        let (tx_events, rx_events) = self.open_controller_events().unwrap_or_else(|| {
-            debug!(%conn_id, "data plane events already go to another controller");
-            mpsc::channel(CONTROLLER_EVENTS_CHANNEL_CAPACITY)
-        });
+        let (tx_events, rx_events) = self
+            .open_controller_events()
+            .ok_or(DataPathError::ControllerAlreadyRegistered)?;
+        let (conn_id, tx_conn, rx_conn) = match self.register_local_connection(true) {
+            Ok(conn) => conn,
+            Err(e) => {
+                // Let a later call register the controller.
+                *self.internal.tx_controller_events.write() = None;
+                return Err(e);
+            }
+        };
         crate::runtime::spawn(forward_subscription_acks(conn_id, rx_conn, tx_events));
         Ok((tx_conn, rx_events))
     }
@@ -2997,25 +3002,11 @@ mod tests {
             ]
         );
 
-        // A second controller gets its acks, and no data plane events.
-        let (tx_other, mut other_events) = processor.register_controller().unwrap();
-        tx_other.send(Ok(subscribe("svc-b", 8))).await.unwrap();
+        // A node has a single controller.
         assert!(matches!(
-            next_event(&mut other_events).await,
-            DataPlaneEvent::SubscriptionAck(ProtoSubscriptionAck {
-                subscription_id: 8,
-                success: true,
-                ..
-            })
+            processor.register_controller(),
+            Err(DataPathError::ControllerAlreadyRegistered)
         ));
-        assert!(matches!(
-            next_event(&mut events).await,
-            DataPlaneEvent::LocalSubscription {
-                change: SubscriptionChange::Added,
-                ..
-            }
-        ));
-        assert!(other_events.try_recv().is_err());
     }
 
     /// Only subscription acks are forwarded; the task ends with the connection.

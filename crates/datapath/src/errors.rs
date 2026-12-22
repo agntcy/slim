@@ -25,6 +25,8 @@ pub enum DataPathError {
     GrpcError(#[from] tonic::Status),
     #[error("link negotiation error {0}")]
     NegotiationError(String),
+    #[error("a controller is already connected to this data plane")]
+    ControllerAlreadyRegistered,
 
     // Message classification / validation
     #[error("unknown message type")]
