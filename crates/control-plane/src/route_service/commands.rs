@@ -265,7 +265,8 @@ impl super::RouteService {
     }
 
     /// Called when a node reports it received an incoming connection (after the
-    /// data-plane link negotiation). Claims the unclaimed link for this node.
+    /// data-plane link negotiation). Claims the unclaimed link for this node, or
+    /// re-claims it from another node of the same destination domain.
     pub async fn connection_received(&self, node_id: &str, link_id: &str) {
         // Determine the node's domain.
         let node_domain = match self.0.db.get_node(node_id).await {
@@ -333,11 +334,7 @@ impl super::RouteService {
                         self.reexpand_routes_for_link(&link.source_node_id, node_id)
                             .await;
                     }
-                    None => {
-                        tracing::debug!(
-                            "connection_received: link {link_id} already claimed or not found for {node_id}"
-                        );
-                    }
+                    None => self.reclaim_link(node_id, &node_domain, link_id).await,
                 }
             }
             Err(e) => {
@@ -346,6 +343,57 @@ impl super::RouteService {
                 );
             }
         }
+    }
+
+    /// Move a link claimed by another node of the same destination domain to
+    /// `node_id`, which now holds the live connection (for example a restored
+    /// link that landed on another replica). The latest report wins: a link is
+    /// served by one connection at a time.
+    async fn reclaim_link(&self, node_id: &str, node_domain: &str, link_id: &str) {
+        let previous = match self.0.db.reclaim_link(link_id, node_domain, node_id).await {
+            Ok(Some(previous)) => previous,
+            Ok(None) => {
+                tracing::debug!(
+                    "connection_received: link {link_id} not found for {node_id} in domain {node_domain}"
+                );
+                return;
+            }
+            Err(e) => {
+                tracing::error!(
+                    "connection_received: failed to re-claim link {link_id} for {node_id}: {e}"
+                );
+                return;
+            }
+        };
+        let old_dest = previous.dest_node_id.as_str();
+        tracing::info!(
+            "connection_received: node {node_id} re-claimed link {link_id} from {old_dest} (source {})",
+            previous.source_node_id
+        );
+
+        // Routes the old destination sends over this link (toward the source
+        // side) are now served by node_id: drop them so the old replica stops
+        // using a connection it no longer holds. The re-expansion below
+        // installs them on node_id.
+        match self.0.db.get_routes_by_link_id(link_id).await {
+            Ok(routes) => {
+                for route in routes.iter().filter(|r| r.source_node_id == old_dest) {
+                    if let Err(e) = self.0.db.delete_route(&route.id).await {
+                        tracing::warn!(
+                            "connection_received: failed to delete route {} of {old_dest}: {e}",
+                            route.id
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!("connection_received: failed to get routes for link {link_id}: {e}")
+            }
+        }
+        self.0.queue.add(old_dest.to_string());
+
+        self.reexpand_routes_for_link(&previous.source_node_id, node_id)
+            .await;
     }
 
     /// Re-expand wildcard routes (idempotent) over a now-established link and
@@ -425,5 +473,134 @@ mod tests {
             !db.get_routes_for_node("node-b").await.unwrap().is_empty(),
             "node-b should get its route to node-a back"
         );
+    }
+
+    /// node-a's unclaimed link toward domain-b, with a route announced on
+    /// node-a, claimed by node-b1. node-b2 is another node of domain-b and
+    /// node-c is in domain-c.
+    async fn claimed_by_b1() -> (crate::db::SharedDb, crate::route_service::RouteService) {
+        let db = InMemoryDb::shared();
+        for (id, domain) in [
+            ("node-a", "domain-a"),
+            ("node-b1", "domain-b"),
+            ("node-b2", "domain-b"),
+            ("node-c", "domain-c"),
+        ] {
+            db.save_node(make_node(id, Some(domain), vec![]))
+                .await
+                .unwrap();
+        }
+        let svc = make_route_service(db.clone());
+        let all_nodes = db.list_nodes().await.unwrap();
+        svc.rebuild_link_graph(&all_nodes).await;
+
+        db.add_link(crate::db::Link {
+            link_id: "link-ab".to_string(),
+            source_node_id: "node-a".to_string(),
+            source_domain: "domain-a".to_string(),
+            dest_node_id: String::new(),
+            dest_domain: "domain-b".to_string(),
+            dest_endpoint: "gateway-b:8080".to_string(),
+            conn_config_data: ServerConnectionConfig::default(),
+            status: LinkStatus::Pending,
+            status_msg: String::new(),
+            created_at: SystemTime::now(),
+            last_updated: SystemTime::now(),
+        })
+        .await
+        .unwrap();
+        let route = ProtoRoute {
+            name: Some(ProtoName::from_strings(["org", "ns", "svc"])),
+            ..Default::default()
+        };
+        svc.add_route(ALL_NODES_ID, "node-a", &route).await.unwrap();
+
+        svc.connection_received("node-b1", "link-ab").await;
+        let link = db.get_link("link-ab", "", "").await.unwrap().unwrap();
+        assert_eq!(link.dest_node_id, "node-b1");
+        assert!(!active_routes(&db, "node-b1").await.is_empty());
+        (db, svc)
+    }
+
+    async fn active_routes(db: &crate::db::SharedDb, node_id: &str) -> Vec<crate::db::Route> {
+        db.get_routes_for_node(node_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.status != crate::db::RouteStatus::Deleted)
+            .collect()
+    }
+
+    /// A link reported by another node of its destination domain moves to it.
+    #[tokio::test]
+    async fn report_from_another_node_of_the_domain_reclaims_the_link() {
+        let (db, svc) = claimed_by_b1().await;
+
+        svc.connection_received("node-b2", "link-ab").await;
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1, "the link must be moved, not duplicated");
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].dest_endpoint, "gateway-b:8080");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert!(
+            db.get_links_for_node("node-b1").await.unwrap().is_empty(),
+            "node-b1 must no longer be indexed as the destination"
+        );
+        assert_eq!(db.get_links_for_node("node-b2").await.unwrap().len(), 1);
+
+        // Routes over the link move from node-b1 to node-b2.
+        assert!(active_routes(&db, "node-b1").await.is_empty());
+        let b2_routes = active_routes(&db, "node-b2").await;
+        assert!(!b2_routes.is_empty());
+        assert!(
+            b2_routes
+                .iter()
+                .all(|r| r.link_id.as_deref() == Some("link-ab"))
+        );
+    }
+
+    /// A node of another domain cannot take the link.
+    #[tokio::test]
+    async fn report_from_another_domain_does_not_move_the_link() {
+        let (db, svc) = claimed_by_b1().await;
+
+        svc.connection_received("node-c", "link-ab").await;
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b1");
+        assert!(!active_routes(&db, "node-b1").await.is_empty());
+        assert!(active_routes(&db, "node-c").await.is_empty());
+    }
+
+    /// The old destination disconnecting after the re-claim leaves the link.
+    #[tokio::test]
+    async fn old_destination_disconnecting_keeps_the_reclaimed_link() {
+        let (db, svc) = claimed_by_b1().await;
+        svc.connection_received("node-b2", "link-ab").await;
+
+        svc.node_disconnected("node-b1").await;
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert!(!active_routes(&db, "node-b2").await.is_empty());
+    }
+
+    /// A repeated report from the current destination changes nothing.
+    #[tokio::test]
+    async fn repeated_report_from_the_destination_keeps_the_link() {
+        let (db, svc) = claimed_by_b1().await;
+        let before = active_routes(&db, "node-b1").await.len();
+
+        svc.connection_received("node-b1", "link-ab").await;
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b1");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert_eq!(active_routes(&db, "node-b1").await.len(), before);
     }
 }

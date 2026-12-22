@@ -136,6 +136,28 @@ pub trait DataAccess: Send + Sync {
         claimant_node_id: &str,
     ) -> Result<Option<Link>>;
 
+    /// Atomically move a link claimed by another node to `claimant_node_id`.
+    ///
+    /// Used when a link is reported by a different node of its destination
+    /// domain, for example after the source re-established the connection and
+    /// it landed on another replica. Succeeds only if a non-deleted link with
+    /// `link_id` exists with `dest_domain == dest_domain` and a `dest_node_id`
+    /// that is neither empty (use [`claim_link`](Self::claim_link)) nor
+    /// `claimant_node_id`. On success, sets `dest_node_id` to
+    /// `claimant_node_id`, `status` to `Applied`, clears `status_msg` and
+    /// re-indexes the record under its new key. `dest_endpoint` is kept, as in
+    /// `claim_link`: it is the address the source dials, not the replica.
+    ///
+    /// Returns `Ok(Some(link))` with the link as it was **before** the move
+    /// (so the caller knows the previous `dest_node_id`), or `Ok(None)` if no
+    /// link matched.
+    async fn reclaim_link(
+        &self,
+        link_id: &str,
+        dest_domain: &str,
+        claimant_node_id: &str,
+    ) -> Result<Option<Link>>;
+
     // ── Topology (API-managed mode) ───────────────────────────────────────
 
     async fn create_segment(&self, name: &str) -> Result<TopologySegment>;

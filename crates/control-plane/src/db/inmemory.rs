@@ -846,6 +846,52 @@ impl DataAccess for InMemoryDb {
         Ok(Some(link))
     }
 
+    async fn reclaim_link(
+        &self,
+        link_id: &str,
+        dest_domain: &str,
+        claimant_node_id: &str,
+    ) -> Result<Option<Link>> {
+        let mut store = self.links.write();
+
+        // Find a link claimed by another node of the same destination domain.
+        let old_key = store.by_link_id.get(link_id).and_then(|keys| {
+            keys.iter()
+                .filter_map(|key| store.primary.get(key).map(|link| (key, link)))
+                .filter(|(_, link)| {
+                    !link.dest_node_id.is_empty()
+                        && link.dest_node_id != claimant_node_id
+                        && link.dest_domain == dest_domain
+                        && link.status != LinkStatus::Deleted
+                })
+                .max_by_key(|(_, link)| link.last_updated)
+                .map(|(key, _)| key.clone())
+        });
+        let Some(old_key) = old_key else {
+            return Ok(None);
+        };
+
+        let previous = store.primary.remove(&old_key).unwrap();
+        store.index_remove(&previous);
+
+        let mut link = previous.clone();
+        link.dest_node_id = claimant_node_id.to_string();
+        link.status = LinkStatus::Applied;
+        link.status_msg = String::new();
+        link.last_updated = SystemTime::now();
+
+        // A soft-deleted record from an earlier claim by this node may hold the
+        // new key; the moved link replaces it.
+        let new_key = link.storage_key();
+        if let Some(stale) = store.primary.remove(&new_key) {
+            store.index_remove(&stale);
+        }
+        store.index_add(&link);
+        store.primary.insert(new_key, link);
+
+        Ok(Some(previous))
+    }
+
     // ── Topology (API-managed mode) ───────────────────────────────────────
 
     async fn create_segment(&self, name: &str) -> Result<TopologySegment> {
@@ -1583,5 +1629,120 @@ mod tests {
         // Topology config preserved
         assert_eq!(db.list_topology_segments().await.unwrap().len(), 1);
         assert_eq!(db.get_links_for_segment(&seg.id).await.unwrap().len(), 1);
+    }
+
+    // ── reclaim_link ───────────────────────────────────────────────────────
+
+    fn claimed_link(dest: &str, status: LinkStatus) -> Link {
+        let mut link = make_link("node-a", dest, "gateway-b:8080", "link-ab");
+        link.dest_domain = "domain-b".to_string();
+        link.status = status;
+        link
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_moves_the_claim() {
+        let db = db();
+        db.add_link(claimed_link("node-b1", LinkStatus::Failed))
+            .await
+            .unwrap();
+
+        let previous = db
+            .reclaim_link("link-ab", "domain-b", "node-b2")
+            .await
+            .unwrap()
+            .expect("link should be re-claimed");
+        assert_eq!(previous.dest_node_id, "node-b1");
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].dest_endpoint, "gateway-b:8080");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert!(db.get_links_for_node("node-b1").await.unwrap().is_empty());
+        assert_eq!(db.get_links_for_node("node-b2").await.unwrap().len(), 1);
+        assert!(
+            db.get_link("link-ab", "node-a", "node-b2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_requires_a_claim_by_another_node_of_the_domain() {
+        let db = db();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        // Another domain, the current destination, an unknown link.
+        assert!(
+            db.reclaim_link("link-ab", "domain-c", "node-c")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.reclaim_link("link-xx", "domain-b", "node-b2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b1");
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_ignores_unclaimed_and_deleted_links() {
+        let db = db();
+        db.add_link(claimed_link("", LinkStatus::Pending))
+            .await
+            .unwrap();
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let db = InMemoryDb::new();
+        db.add_link(claimed_link("node-b1", LinkStatus::Deleted))
+            .await
+            .unwrap();
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_replaces_a_deleted_record_of_the_claimant() {
+        let db = db();
+        db.add_link(claimed_link("node-b2", LinkStatus::Deleted))
+            .await
+            .unwrap();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        db.reclaim_link("link-ab", "domain-b", "node-b2")
+            .await
+            .unwrap()
+            .expect("link should be re-claimed");
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].status, LinkStatus::Applied);
     }
 }

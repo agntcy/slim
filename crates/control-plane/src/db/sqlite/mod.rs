@@ -1027,6 +1027,98 @@ impl DataAccess for SqliteDb {
         Ok(link)
     }
 
+    async fn reclaim_link(
+        &self,
+        link_id: &str,
+        dest_domain: &str,
+        claimant_node_id: &str,
+    ) -> Result<Option<Link>> {
+        let ts = DbTimestamp::from(SystemTime::now());
+        let mut conn = self.pool.get().await.map_err(|e| Error::DbError {
+            context: "reclaim_link pool",
+            msg: e.to_string(),
+        })?;
+
+        // BEGIN IMMEDIATE takes the write lock before the SELECT so a
+        // concurrent claim or re-claim cannot interleave.
+        conn.batch_execute("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| Error::DbError {
+                context: "reclaim_link begin",
+                msg: e.to_string(),
+            })?;
+
+        let result = async {
+            let previous = links::table
+                .filter(links::link_id.eq(link_id))
+                .filter(links::dest_domain.eq(dest_domain))
+                .filter(links::dest_node_id.ne(""))
+                .filter(links::dest_node_id.ne(claimant_node_id))
+                .filter(links::status.ne(LinkStatus::Deleted))
+                .order(links::last_updated.desc())
+                .first::<Link>(&mut conn)
+                .await
+                .optional()
+                .map_err(|e| Error::DbError {
+                    context: "reclaim_link select",
+                    msg: e.to_string(),
+                })?;
+            let Some(previous) = previous else {
+                return Ok(None);
+            };
+
+            // A soft-deleted record from an earlier claim by this node may hold
+            // the primary key the moved link needs; drop it.
+            diesel::delete(
+                links::table
+                    .filter(links::link_id.eq(link_id))
+                    .filter(links::source_node_id.eq(&previous.source_node_id))
+                    .filter(links::dest_node_id.eq(claimant_node_id))
+                    .filter(links::dest_endpoint.eq(&previous.dest_endpoint))
+                    .filter(links::status.eq(LinkStatus::Deleted)),
+            )
+            .execute(&mut conn)
+            .await
+            .map_err(|e| Error::DbError {
+                context: "reclaim_link delete stale",
+                msg: e.to_string(),
+            })?;
+
+            diesel::update(
+                links::table
+                    .filter(links::link_id.eq(link_id))
+                    .filter(links::source_node_id.eq(&previous.source_node_id))
+                    .filter(links::dest_node_id.eq(&previous.dest_node_id))
+                    .filter(links::dest_endpoint.eq(&previous.dest_endpoint)),
+            )
+            .set((
+                links::dest_node_id.eq(claimant_node_id),
+                links::status.eq(LinkStatus::Applied),
+                links::status_msg.eq(""),
+                links::last_updated.eq(ts),
+            ))
+            .execute(&mut conn)
+            .await
+            .map_err(|e| Error::DbError {
+                context: "reclaim_link update",
+                msg: e.to_string(),
+            })?;
+
+            Ok(Some(previous))
+        }
+        .await;
+
+        let commit_or_rollback = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        conn.batch_execute(commit_or_rollback)
+            .await
+            .map_err(|e| Error::DbError {
+                context: "reclaim_link commit/rollback",
+                msg: e.to_string(),
+            })?;
+
+        result
+    }
+
     // ── Topology (API-managed mode) ───────────────────────────────────────
 
     async fn create_segment(&self, name: &str) -> Result<TopologySegment> {
@@ -1788,5 +1880,120 @@ mod tests {
 
         assert!(db.list_topology_segments().await.unwrap().is_empty());
         assert!(db.get_links_for_segment(&seg2.id).await.unwrap().is_empty());
+    }
+
+    // ── reclaim_link ───────────────────────────────────────────────────────
+
+    fn claimed_link(dest: &str, status: LinkStatus) -> Link {
+        let mut link = make_link("node-a", dest, "gateway-b:8080", "link-ab");
+        link.dest_domain = "domain-b".to_string();
+        link.status = status;
+        link
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_moves_the_claim() {
+        let (_f, db) = tmp_db().await;
+        db.add_link(claimed_link("node-b1", LinkStatus::Failed))
+            .await
+            .unwrap();
+
+        let previous = db
+            .reclaim_link("link-ab", "domain-b", "node-b2")
+            .await
+            .unwrap()
+            .expect("link should be re-claimed");
+        assert_eq!(previous.dest_node_id, "node-b1");
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].dest_endpoint, "gateway-b:8080");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert!(db.get_links_for_node("node-b1").await.unwrap().is_empty());
+        assert_eq!(db.get_links_for_node("node-b2").await.unwrap().len(), 1);
+        assert!(
+            db.get_link("link-ab", "node-a", "node-b2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_requires_a_claim_by_another_node_of_the_domain() {
+        let (_f, db) = tmp_db().await;
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        // Another domain, the current destination, an unknown link.
+        assert!(
+            db.reclaim_link("link-ab", "domain-c", "node-c")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.reclaim_link("link-xx", "domain-b", "node-b2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b1");
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_ignores_unclaimed_and_deleted_links() {
+        let (_f, db) = tmp_db().await;
+        db.add_link(claimed_link("", LinkStatus::Pending))
+            .await
+            .unwrap();
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let (_f2, db) = tmp_db().await;
+        db.add_link(claimed_link("node-b1", LinkStatus::Deleted))
+            .await
+            .unwrap();
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_replaces_a_deleted_record_of_the_claimant() {
+        let (_f, db) = tmp_db().await;
+        db.add_link(claimed_link("node-b2", LinkStatus::Deleted))
+            .await
+            .unwrap();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        db.reclaim_link("link-ab", "domain-b", "node-b2")
+            .await
+            .unwrap()
+            .expect("link should be re-claimed");
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].status, LinkStatus::Applied);
     }
 }
