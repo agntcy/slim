@@ -136,6 +136,53 @@ const QUEUE_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 /// Timeout for waiting on a subscription ack from the datapath.
 const SUBSCRIPTION_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Delay before the first attempt to re-create a control plane link whose
+/// connection dropped. It doubles after every attempt, up to
+/// `LINK_RESTORE_MAX_DELAY`.
+const LINK_RESTORE_INITIAL_DELAY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(1)
+};
+
+/// Upper bound for the delay between two attempts to re-create a link.
+const LINK_RESTORE_MAX_DELAY: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    Duration::from_secs(30)
+};
+
+/// A link must stay up this long for its next drop to be restored after the
+/// first delay again. A link that the remote end keeps dropping right after
+/// it is created is therefore backed off from.
+const LINK_RESTORE_STABLE: Duration = Duration::from_secs(30);
+
+/// Delay before restore attempt number `attempt` (starting at 0).
+fn link_restore_delay(attempt: u32) -> Duration {
+    LINK_RESTORE_INITIAL_DELAY
+        .saturating_mul(2u32.saturating_pow(attempt.min(16)))
+        .min(LINK_RESTORE_MAX_DELAY)
+}
+
+/// A link of the desired state last applied by the control plane, with the
+/// routes that use it.
+#[derive(Clone)]
+struct DesiredLink {
+    connection: v1::Connection,
+    routes: Vec<v1::Route>,
+}
+
+/// Result of an attempt to re-create a dropped link.
+enum LinkRestore {
+    /// The link was re-created: the task processing its stream, and its
+    /// connection id.
+    Restored(JoinHandle<()>, u64),
+    /// The link is no longer desired, or another task already re-created it.
+    NotNeeded,
+    /// The attempt failed; retry later.
+    Failed(String),
+}
+
 use slim_auth::auth_provider::AuthProvider;
 use slim_auth::traits::TokenProvider;
 
@@ -210,6 +257,22 @@ struct ControllerServiceInternal {
     /// Reverse index: link_id → conn_id for O(1) lookup.
     /// Populated lazily on first resolve and eagerly on connection create/delete.
     link_id_to_conn_id: parking_lot::RwLock<HashMap<String, u64>>,
+
+    /// Links of the last desired state applied by a reconcile command, keyed
+    /// by link_id, kept up to date by later commands that delete links or
+    /// change their routes. When the connection of one of these links drops,
+    /// the node re-creates it and re-applies its routes without waiting for
+    /// the next push of the control plane. A link removed by the control plane
+    /// is removed from here before it is disconnected, so it is not restored.
+    desired_links: parking_lot::Mutex<HashMap<String, DesiredLink>>,
+
+    /// Serializes the handling of configuration commands with the restoration
+    /// of dropped links, so a link is never created twice.
+    link_ops: tokio::sync::Mutex<()>,
+
+    /// Cancelled when the controller stops, to end the tasks that watch and
+    /// restore control plane links.
+    link_restore_token: CancellationToken,
 
     /// JoinHandles for control-plane stream processing tasks, keyed by endpoint.
     stream_handles: parking_lot::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
@@ -436,6 +499,9 @@ impl ControlPlane {
                     connection_details: config.connection_details,
                     route_subscription_ids: parking_lot::Mutex::new(HashMap::new()),
                     link_id_to_conn_id: parking_lot::RwLock::new(HashMap::new()),
+                    desired_links: parking_lot::Mutex::new(HashMap::new()),
+                    link_ops: tokio::sync::Mutex::new(()),
+                    link_restore_token: CancellationToken::new(),
                     stream_handles: parking_lot::Mutex::new(HashMap::new()),
                     registered_endpoints: parking_lot::Mutex::new(std::collections::HashSet::new()),
                     clients: parking_lot::RwLock::new(config.clients),
@@ -541,6 +607,9 @@ impl ControlPlane {
             .take()
             .ok_or(ControllerError::AlreadyStopped)?;
 
+        // Stop restoring control plane links.
+        self.controller.inner.link_restore_token.cancel();
+
         // Stop everything using the cancellation tokens
         self.controller
             .inner
@@ -640,6 +709,9 @@ impl ControlPlane {
     /// It cleans up the internal state and ensures that all resources are released properly.
     pub fn stop(&mut self) {
         info!("stopping controller service");
+
+        // stop restoring control plane links
+        self.controller.inner.link_restore_token.cancel();
 
         // cancel all running listeners
         for (endpoint, token) in self.controller.inner.cancellation_tokens.write().drain() {
@@ -932,94 +1004,13 @@ impl ControllerService {
             }
 
             info!(?conn, "desired state: creating connection");
-            let mut success = true;
-            let mut error_msg = String::new();
-
-            match serde_json::from_str::<ServerConnectionConfig>(&conn.config_data) {
-                Err(e) => {
-                    success = false;
-                    error_msg = format!("Failed to parse config: {}", e);
+            let (success, error_msg) = match self.connect_remote_link(conn).await {
+                Ok((handle, conn_id)) => {
+                    self.watch_link(link_id.clone(), conn_id, handle);
+                    (true, String::new())
                 }
-                Ok(server_config) => {
-                    let target_ep = canonical_endpoint(&server_config.endpoint);
-                    let mut client_config = self
-                        .inner
-                        .outbound_clients
-                        .iter()
-                        .find(|c| canonical_endpoint(&c.endpoint) == target_ep)
-                        .or_else(|| {
-                            // Fall back to the default outbound entry (empty endpoint),
-                            // which acts as a credential template for any CP-assigned link
-                            // that has no specific per-endpoint entry.
-                            self.inner
-                                .outbound_clients
-                                .iter()
-                                .find(|c| c.endpoint.is_empty())
-                        })
-                        .or_else(|| {
-                            // Finally fall back to dataplane.clients: reuse credentials
-                            // the node already has for this endpoint so users don't have
-                            // to duplicate them under controller.outbound_clients.
-                            self.inner
-                                .dataplane_clients
-                                .iter()
-                                .find(|c| canonical_endpoint(&c.endpoint) == target_ep)
-                        })
-                        .cloned()
-                        .unwrap_or_default();
-                    match client_config.merge_server_requirements(&server_config) {
-                        Err(err) => {
-                            success = false;
-                            error_msg = format!(
-                                "Failed to merge connection config to client config: {}",
-                                err
-                            );
-                        }
-                        Ok(()) => {
-                            if matches!(
-                                server_config.auth_method,
-                                // Spire config is not mandatory. If not set falls back to default
-                                // socket path.
-                                RequiredAuthMethod::Basic
-                                    | RequiredAuthMethod::Jwt
-                                    | RequiredAuthMethod::Oidc
-                            ) && matches!(client_config.auth, ClientAuthenticationConfig::None)
-                            {
-                                success = false;
-                                error_msg = format!(
-                                    "no local credentials configured for {}",
-                                    server_config.endpoint
-                                );
-                            }
-                            if success {
-                                client_config.link_id = link_id.clone();
-                                client_config.connection_type = ConnType::Remote;
-                                match self
-                                    .inner
-                                    .message_processor
-                                    .connect(client_config, None, None)
-                                    .await
-                                {
-                                    Err(e) => {
-                                        success = false;
-                                        error_msg = format!("Connection failed: {}", e);
-                                    }
-                                    Ok(conn_id) => {
-                                        self.inner
-                                            .link_id_to_conn_id
-                                            .write()
-                                            .insert(link_id.clone(), conn_id.1);
-                                        info!(
-                                            link_id = %link_id,
-                                            "Successfully created connection"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+                Err(err) => (false, err),
+            };
 
             connections_status.push(v1::ConnectionAck {
                 link_id: link_id.clone(),
@@ -1029,6 +1020,256 @@ impl ControllerService {
         }
 
         connections_status
+    }
+
+    /// Create the outgoing data-plane connection of a control plane link and
+    /// map its link_id to the new connection. Returns the task processing the
+    /// connection's stream (it ends when the connection drops) and the
+    /// connection id.
+    async fn connect_remote_link(
+        &self,
+        conn: &v1::Connection,
+    ) -> Result<(JoinHandle<()>, u64), String> {
+        let link_id = &conn.link_id;
+        let server_config = serde_json::from_str::<ServerConnectionConfig>(&conn.config_data)
+            .map_err(|e| format!("Failed to parse config: {}", e))?;
+
+        let target_ep = canonical_endpoint(&server_config.endpoint);
+        let mut client_config = self
+            .inner
+            .outbound_clients
+            .iter()
+            .find(|c| canonical_endpoint(&c.endpoint) == target_ep)
+            .or_else(|| {
+                // Fall back to the default outbound entry (empty endpoint),
+                // which acts as a credential template for any CP-assigned link
+                // that has no specific per-endpoint entry.
+                self.inner
+                    .outbound_clients
+                    .iter()
+                    .find(|c| c.endpoint.is_empty())
+            })
+            .or_else(|| {
+                // Finally fall back to dataplane.clients: reuse credentials
+                // the node already has for this endpoint so users don't have
+                // to duplicate them under controller.outbound_clients.
+                self.inner
+                    .dataplane_clients
+                    .iter()
+                    .find(|c| canonical_endpoint(&c.endpoint) == target_ep)
+            })
+            .cloned()
+            .unwrap_or_default();
+
+        client_config
+            .merge_server_requirements(&server_config)
+            .map_err(|err| {
+                format!(
+                    "Failed to merge connection config to client config: {}",
+                    err
+                )
+            })?;
+
+        if matches!(
+            server_config.auth_method,
+            // Spire config is not mandatory. If not set falls back to default
+            // socket path.
+            RequiredAuthMethod::Basic | RequiredAuthMethod::Jwt | RequiredAuthMethod::Oidc
+        ) && matches!(client_config.auth, ClientAuthenticationConfig::None)
+        {
+            return Err(format!(
+                "no local credentials configured for {}",
+                server_config.endpoint
+            ));
+        }
+
+        client_config.link_id = link_id.clone();
+        client_config.connection_type = ConnType::Remote;
+        let (handle, conn_id) = self
+            .inner
+            .message_processor
+            .connect(client_config, None, None)
+            .await
+            .map_err(|e| format!("Connection failed: {}", e))?;
+
+        self.inner
+            .link_id_to_conn_id
+            .write()
+            .insert(link_id.clone(), conn_id);
+        info!(link_id = %link_id, "Successfully created connection");
+        Ok((handle, conn_id))
+    }
+
+    /// Replace the remembered desired state with the links and routes of a
+    /// reconcile command.
+    fn set_desired_links(&self, connections: &[v1::Connection], routes: &[v1::Route]) {
+        let mut desired: HashMap<String, DesiredLink> = connections
+            .iter()
+            .filter(|c| !c.link_id.is_empty())
+            .map(|c| {
+                (
+                    c.link_id.clone(),
+                    DesiredLink {
+                        connection: c.clone(),
+                        routes: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        for route in routes {
+            if let Some(link) = route
+                .link_id
+                .as_deref()
+                .and_then(|lid| desired.get_mut(lid.trim()))
+            {
+                link.routes.push(route.clone());
+            }
+        }
+        *self.inner.desired_links.lock() = desired;
+    }
+
+    /// Add (`set`) or remove a route of a remembered link, for configuration
+    /// commands that change routes without carrying the full desired state.
+    fn update_desired_route(&self, route: &v1::Route, set: bool) {
+        let Some(link_id) = route.link_id.as_deref().map(str::trim) else {
+            return;
+        };
+        let mut desired = self.inner.desired_links.lock();
+        let Some(link) = desired.get_mut(link_id) else {
+            return;
+        };
+        link.routes.retain(|r| r.name != route.name);
+        if set {
+            link.routes.push(route.clone());
+        }
+    }
+
+    /// Watch the connection of a control plane link in the background, and
+    /// re-create it if it drops while the link is still desired.
+    fn watch_link(&self, link_id: String, conn_id: u64, handle: JoinHandle<()>) {
+        let Ok(watch) = self.drain_watch() else {
+            return;
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.run_link_watcher(link_id, conn_id, handle, watch).await;
+        });
+    }
+
+    async fn run_link_watcher(
+        &self,
+        link_id: String,
+        mut conn_id: u64,
+        mut handle: JoinHandle<()>,
+        watch: drain::Watch,
+    ) {
+        let token = self.inner.link_restore_token.clone();
+        // Index of the next restore attempt in the backoff; it only starts
+        // over after a link that stayed up for `LINK_RESTORE_STABLE`.
+        let mut attempt: u32 = 0;
+
+        loop {
+            let up_since = std::time::Instant::now();
+            // For a Remote connection the datapath does not reconnect, so the
+            // task ends once the connection and its routes have been removed.
+            tokio::select! {
+                _ = &mut handle => {}
+                _ = token.cancelled() => return,
+                _ = watch.clone().signaled() => return,
+            }
+            if up_since.elapsed() >= LINK_RESTORE_STABLE {
+                attempt = 0;
+            }
+
+            loop {
+                if !self.inner.desired_links.lock().contains_key(&link_id) {
+                    debug!(%link_id, "dropped link is no longer desired, not restoring it");
+                    return;
+                }
+                let delay = link_restore_delay(attempt);
+                attempt = attempt.saturating_add(1);
+                info!(%link_id, ?delay, "control plane link dropped, restoring it");
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = token.cancelled() => return,
+                    _ = watch.clone().signaled() => return,
+                }
+
+                let outcome = tokio::select! {
+                    outcome = self.restore_link(&link_id, conn_id) => outcome,
+                    _ = token.cancelled() => return,
+                    _ = watch.clone().signaled() => return,
+                };
+                match outcome {
+                    LinkRestore::Restored(new_handle, new_conn_id) => {
+                        handle = new_handle;
+                        conn_id = new_conn_id;
+                        break;
+                    }
+                    LinkRestore::NotNeeded => return,
+                    LinkRestore::Failed(err) => {
+                        warn!(%link_id, error = %err, "failed to restore control plane link");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Re-create a dropped link of the desired state and re-apply its routes.
+    /// `old_conn_id` is the connection id the link had before it dropped.
+    async fn restore_link(&self, link_id: &str, old_conn_id: u64) -> LinkRestore {
+        let _ops = self.inner.link_ops.lock().await;
+
+        let Some(desired) = self.inner.desired_links.lock().get(link_id).cloned() else {
+            return LinkRestore::NotNeeded;
+        };
+        if let Ok(Some(_)) = self.resolve_connection_by_link_id(link_id) {
+            // A configuration command re-created it already; the task it
+            // started watches the new connection.
+            return LinkRestore::NotNeeded;
+        }
+
+        // The routes of the dropped connection went away with it. Forget them
+        // so they are re-created even if the new connection gets the same id.
+        let old_id_reused = self
+            .inner
+            .message_processor
+            .connection_table()
+            .get(old_conn_id)
+            .is_some();
+        if !old_id_reused {
+            self.inner
+                .route_subscription_ids
+                .lock()
+                .retain(|(_name, cid), _| *cid != old_conn_id);
+        }
+
+        let (handle, conn_id) = match self.connect_remote_link(&desired.connection).await {
+            Ok(created) => created,
+            Err(err) => return LinkRestore::Failed(err),
+        };
+
+        // The control plane session may have been cleared while connecting,
+        // without taking `link_ops`: do not keep a link that is not desired.
+        if !self.inner.desired_links.lock().contains_key(link_id) {
+            if let Err(err) = self.disconnect_connection_by_link_id(link_id) {
+                debug!(%link_id, error = %err, "failed to disconnect a link that is no longer desired");
+            }
+            return LinkRestore::NotNeeded;
+        }
+
+        let (desired_subs, failures) = self.resolve_desired_routes(&desired.routes);
+        let acks = self.create_new_subscriptions(&desired_subs).await;
+        for ack in failures.iter().chain(&acks).filter(|a| !a.success) {
+            warn!(%link_id, route = ?ack.route, error = %ack.error_msg, "failed to restore route");
+        }
+        info!(
+            %link_id,
+            conn_id,
+            routes = desired.routes.len(),
+            "restored control plane link"
+        );
+        LinkRestore::Restored(handle, conn_id)
     }
 
     fn resolve_desired_routes<'a>(
@@ -1230,7 +1471,14 @@ impl ControllerService {
             Some(ref payload) => {
                 match payload {
                     Payload::ConfigCommand(config) => {
+                        let _ops = self.inner.link_ops.lock().await;
                         let (connections_status, routes_status) = if config.reconcile {
+                            // Remember the new desired state before applying it, so
+                            // the links it drops are not restored once disconnected.
+                            self.set_desired_links(
+                                &config.connections_to_create,
+                                &config.routes_to_set,
+                            );
                             let connections_status =
                                 self.diff_connections(&config.connections_to_create).await;
                             let (desired_subs, mut routes_status) =
@@ -1250,6 +1498,7 @@ impl ControllerService {
                                 let mut connection_success = true;
                                 let mut connection_error_msg = String::new();
 
+                                self.inner.desired_links.lock().remove(link_id);
                                 if let Err(err) = self.disconnect_connection_by_link_id(link_id) {
                                     connection_success = false;
                                     connection_error_msg = err;
@@ -1373,6 +1622,7 @@ impl ControllerService {
                                                 .route_subscription_ids
                                                 .lock()
                                                 .insert((name.clone(), conn), subscription_id);
+                                            self.update_desired_route(route, true);
                                             info!(?route, "Successfully created route");
                                         }
                                         Err(err) => {
@@ -1407,6 +1657,10 @@ impl ControllerService {
                             for route in &config.routes_to_delete {
                                 let mut route_success = true;
                                 let mut route_error_msg = String::new();
+
+                                // Not to be restored with its link, even if the
+                                // unsubscribe below fails.
+                                self.update_desired_route(route, false);
 
                                 let conn = self.resolve_route_connection(route);
 
@@ -2328,6 +2582,10 @@ impl ControllerService {
         if !self.inner.registered_endpoints.lock().remove(endpoint) {
             return;
         }
+
+        // Forget the desired state first, so the links disconnected below are
+        // not restored: the next session brings a new desired state.
+        self.inner.desired_links.lock().clear();
 
         // Disconnect all outgoing remote connections: the CP will create fresh
         // links after re-registration and nodes will reconnect. This prevents
@@ -4441,5 +4699,338 @@ mod tests {
         };
         assert!(!ack.connections_status[0].success);
         assert!(ack.connections_status[0].error_msg.contains("target:9090"));
+    }
+
+    /// A data-plane server standing in for the remote end of control plane
+    /// links.
+    struct RemoteNode {
+        processor: Arc<MessageProcessor>,
+        handle: JoinHandle<()>,
+    }
+
+    impl RemoteNode {
+        async fn start(addr: &str) -> Self {
+            use slim_datapath::api::DataPlaneServiceServer;
+
+            let config = ServerConfig::with_endpoint(addr)
+                .with_tls_settings(slim_config::tls::server::TlsServerConfig::insecure());
+            let processor = Arc::new(MessageProcessor::new());
+            let server = config
+                .to_server_future(&[DataPlaneServiceServer::from_arc(processor.clone())])
+                .await
+                .unwrap();
+            let handle = tokio::spawn(async move {
+                let _ = server.await;
+            });
+            wait_until(5, "remote node listening", || {
+                std::net::TcpStream::connect(addr).is_ok()
+            })
+            .await;
+            RemoteNode { processor, handle }
+        }
+
+        /// Stop the node, which drops the streams of all links to it.
+        async fn stop(self) {
+            self.processor.shutdown().await.ok();
+            self.handle.abort();
+            let _ = self.handle.await;
+        }
+    }
+
+    /// Id of the connection of `link_id` in `processor`, if any.
+    fn link_conn(processor: &MessageProcessor, link_id: &str) -> Option<u64> {
+        let mut found = None;
+        processor.connection_table().for_each(|id, conn| {
+            if conn.link_id().as_deref() == Some(link_id) {
+                found = Some(id);
+            }
+        });
+        found
+    }
+
+    /// True if `name` is routed to connection `conn_id` in `processor`.
+    fn has_route(processor: &MessageProcessor, name: &ProtoName, conn_id: u64) -> bool {
+        let mut found = false;
+        processor
+            .subscription_table()
+            .for_each(|n, id, _local, remote, _peer, _edge| {
+                if n.clone().with_id(id) == *name && remote.contains(&conn_id) {
+                    found = true;
+                }
+            });
+        found
+    }
+
+    /// A running controller (its data plane listener resolves the
+    /// subscription acks) without control plane clients.
+    async fn running_control_plane() -> ControlPlane {
+        let mut cp = ControlPlane::new(ControlPlaneSettings {
+            id: "self-heal-node".to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients: vec![],
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: MessageProcessor::new(),
+            connection_details: vec![],
+            auth_provider: None,
+        });
+        cp.run().await.unwrap();
+        cp
+    }
+
+    fn desired_state_msg(links: &[(&str, &str)], routes: Vec<v1::Route>) -> ControlMessage {
+        ControlMessage {
+            message_id: uuid::Uuid::new_v4().to_string(),
+            payload: Some(Payload::ConfigCommand(v1::ConfigurationCommand {
+                connections_to_create: links
+                    .iter()
+                    .map(|(link_id, addr)| v1::Connection {
+                        link_id: link_id.to_string(),
+                        config_data: serde_json::to_string(&ServerConnectionConfig {
+                            endpoint: format!("http://{addr}"),
+                            tls_required: false,
+                            auth_method: RequiredAuthMethod::None,
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    })
+                    .collect(),
+                connections_to_delete: vec![],
+                routes_to_set: routes,
+                routes_to_delete: vec![],
+                reconcile: true,
+                connections_received: vec![],
+            })),
+        }
+    }
+
+    async fn apply(
+        controller: &ControllerService,
+        msg: ControlMessage,
+    ) -> v1::ConfigurationCommandAck {
+        let (tx, mut rx) = mpsc::channel(1);
+        controller
+            .handle_new_control_message(msg, &tx)
+            .await
+            .unwrap();
+        match rx.recv().await.unwrap().unwrap().payload {
+            Some(Payload::ConfigCommandAck(a)) => a,
+            _ => panic!("expected ConfigCommandAck"),
+        }
+    }
+
+    fn route_name() -> ProtoName {
+        ProtoName::from_strings(["org", "ns", "agent"]).with_id(1u128)
+    }
+
+    /// Apply a desired state with one link to a remote node and one route
+    /// over it, and return the connection id of the link.
+    async fn apply_link_with_route(
+        controller: &ControllerService,
+        link_id: &str,
+        addr: &str,
+    ) -> u64 {
+        let route = v1::Route {
+            name: Some(route_name()),
+            link_id: Some(link_id.to_string()),
+            direction: None,
+        };
+        let ack = apply(
+            controller,
+            desired_state_msg(&[(link_id, addr)], vec![route]),
+        )
+        .await;
+        assert!(ack.connections_status.iter().all(|a| a.success), "{ack:?}");
+        assert!(ack.routes_status.iter().all(|a| a.success), "{ack:?}");
+        let mp = &controller.inner.message_processor;
+        let conn_id = link_conn(mp, link_id).expect("link must be connected");
+        assert!(has_route(mp, &route_name(), conn_id));
+        conn_id
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn dropped_link_is_restored_with_its_routes_without_a_new_push() {
+        let addr = unused_local_addr();
+        let remote = RemoteNode::start(&addr).await;
+        let cp = running_control_plane().await;
+        let controller = cp.controller.clone();
+        let mp = controller.inner.message_processor.clone();
+        let link_id = "self-heal-link";
+
+        apply_link_with_route(&controller, link_id, &addr).await;
+
+        // The remote node goes away: the stream drops and the datapath removes
+        // the connection and its routes.
+        remote.stop().await;
+        wait_until(5, "link dropped", || link_conn(&mp, link_id).is_none()).await;
+
+        // The remote node comes back. No configuration command is sent: the
+        // node restores the link on its own, with the same link_id.
+        let remote = RemoteNode::start(&addr).await;
+        wait_until(10, "link restored", || link_conn(&mp, link_id).is_some()).await;
+        let new_conn = link_conn(&mp, link_id).unwrap();
+        wait_until(5, "route restored", || {
+            has_route(&mp, &route_name(), new_conn)
+        })
+        .await;
+
+        assert!(
+            link_conn(&remote.processor, link_id).is_some(),
+            "the remote node must see the restored link"
+        );
+        assert_eq!(
+            controller.inner.link_id_to_conn_id.read().get(link_id),
+            Some(&new_conn)
+        );
+        let route_conns: Vec<u64> = controller
+            .inner
+            .route_subscription_ids
+            .lock()
+            .keys()
+            .map(|(_, cid)| *cid)
+            .collect();
+        assert_eq!(route_conns, vec![new_conn], "only the new route is tracked");
+        assert!(logs_contain("restored control plane link"));
+
+        drop(cp);
+        remote.stop().await;
+    }
+
+    /// Drop the link by restarting the remote node, then check that the link
+    /// is not re-created.
+    async fn assert_link_not_restored(
+        controller: &ControllerService,
+        remote: RemoteNode,
+        addr: &str,
+        link_id: &str,
+    ) {
+        let mp = &controller.inner.message_processor;
+        remote.stop().await;
+        wait_until(5, "link dropped", || link_conn(mp, link_id).is_none()).await;
+        let remote = RemoteNode::start(addr).await;
+        // Several restore delays.
+        tokio::time::sleep(LINK_RESTORE_MAX_DELAY * 4).await;
+        assert!(
+            link_conn(mp, link_id).is_none(),
+            "link must not be restored"
+        );
+        assert!(link_conn(&remote.processor, link_id).is_none());
+        remote.stop().await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn link_removed_by_a_new_desired_state_is_not_restored() {
+        let addr = unused_local_addr();
+        let remote = RemoteNode::start(&addr).await;
+        let cp = running_control_plane().await;
+        let controller = cp.controller.clone();
+        let link_id = "removed-by-reconcile";
+
+        apply_link_with_route(&controller, link_id, &addr).await;
+
+        // A newer desired state without the link disconnects it.
+        let ack = apply(&controller, desired_state_msg(&[], vec![])).await;
+        assert!(ack.connections_status.iter().all(|a| a.success), "{ack:?}");
+        let mp = &controller.inner.message_processor;
+        wait_until(5, "link removed", || link_conn(mp, link_id).is_none()).await;
+        tokio::time::sleep(LINK_RESTORE_MAX_DELAY * 4).await;
+        assert!(
+            link_conn(mp, link_id).is_none(),
+            "link must not be restored"
+        );
+        assert!(controller.inner.desired_links.lock().is_empty());
+        assert!(!logs_contain("restored control plane link"));
+
+        drop(cp);
+        remote.stop().await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn link_deleted_by_the_control_plane_is_not_restored() {
+        let addr = unused_local_addr();
+        let remote = RemoteNode::start(&addr).await;
+        let cp = running_control_plane().await;
+        let controller = cp.controller.clone();
+        let link_id = "deleted-by-command";
+
+        apply_link_with_route(&controller, link_id, &addr).await;
+
+        let delete = ControlMessage {
+            message_id: uuid::Uuid::new_v4().to_string(),
+            payload: Some(Payload::ConfigCommand(v1::ConfigurationCommand {
+                connections_to_create: vec![],
+                connections_to_delete: vec![link_id.to_string()],
+                routes_to_set: vec![],
+                routes_to_delete: vec![],
+                reconcile: false,
+                connections_received: vec![],
+            })),
+        };
+        let ack = apply(&controller, delete).await;
+        assert!(ack.connections_status[0].success, "{ack:?}");
+        let mp = &controller.inner.message_processor;
+        wait_until(5, "link removed", || link_conn(mp, link_id).is_none()).await;
+        tokio::time::sleep(LINK_RESTORE_MAX_DELAY * 4).await;
+        assert!(
+            link_conn(mp, link_id).is_none(),
+            "link must not be restored"
+        );
+        assert!(!logs_contain("restored control plane link"));
+
+        drop(cp);
+        remote.stop().await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn links_of_a_cleared_session_are_not_restored() {
+        let addr = unused_local_addr();
+        let remote = RemoteNode::start(&addr).await;
+        let cp = running_control_plane().await;
+        let controller = cp.controller.clone();
+        let link_id = "cleared-session";
+
+        apply_link_with_route(&controller, link_id, &addr).await;
+
+        // The control plane session ends; the next one starts from scratch.
+        let endpoint = "http://control-plane:50052";
+        controller
+            .inner
+            .registered_endpoints
+            .lock()
+            .insert(endpoint.to_string());
+        controller.clear_previous_session(endpoint);
+        let mp = &controller.inner.message_processor;
+        wait_until(5, "link removed", || link_conn(mp, link_id).is_none()).await;
+        tokio::time::sleep(LINK_RESTORE_MAX_DELAY * 4).await;
+        assert!(
+            link_conn(mp, link_id).is_none(),
+            "link must not be restored"
+        );
+        assert!(!logs_contain("restored control plane link"));
+
+        drop(cp);
+        remote.stop().await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn dropped_link_is_not_restored_after_stop() {
+        let addr = unused_local_addr();
+        let remote = RemoteNode::start(&addr).await;
+        let mut cp = running_control_plane().await;
+        let controller = cp.controller.clone();
+        let link_id = "stopped-controller";
+
+        apply_link_with_route(&controller, link_id, &addr).await;
+
+        cp.stop();
+        assert_link_not_restored(&controller, remote, &addr, link_id).await;
+        assert!(!logs_contain("restored control plane link"));
+        drop(cp);
     }
 }
