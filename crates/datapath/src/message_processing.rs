@@ -152,11 +152,7 @@ enum StreamSetup {
 /// The event telling the controller about a subscribe or unsubscribe received on
 /// the Remote or Edge connection `conn_index`, or `None` for any other message.
 fn remote_subscription_event(conn_index: u64, msg: &Message) -> Option<DataPlaneEvent> {
-    let change = match msg.get_type() {
-        SubscribeType(_) => SubscriptionChange::Added,
-        UnsubscribeType(_) => SubscriptionChange::Removed,
-        _ => return None,
-    };
+    let change = SubscriptionChange::try_from(msg).ok()?;
     Some(DataPlaneEvent::RemoteSubscription {
         change,
         conn_index,
@@ -1203,7 +1199,7 @@ impl MessageProcessor {
             && let Some(tx) = self.get_tx_controller_events()
         {
             let event = DataPlaneEvent::LocalSubscription {
-                change: SubscriptionChange::from_add(add),
+                change: add.into(),
                 name: msg.get_dst(),
             };
             let _ = tx.send(event).await;

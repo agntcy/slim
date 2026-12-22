@@ -10,6 +10,9 @@
 //! new [`DataPlaneEvent`] variants.
 
 use crate::api::ProtoName;
+use crate::api::ProtoSubscribeType as SubscribeType;
+use crate::api::ProtoUnsubscribeType as UnsubscribeType;
+use crate::api::proto::dataplane::v1::Message;
 
 /// Capacity of the channel that carries [`DataPlaneEvent`]s to the controller.
 pub(crate) const CONTROLLER_EVENTS_CHANNEL_CAPACITY: usize = 512;
@@ -21,10 +24,23 @@ pub enum SubscriptionChange {
     Removed,
 }
 
-impl SubscriptionChange {
-    /// `Added` for a subscribe, `Removed` for an unsubscribe.
-    pub fn from_add(add: bool) -> Self {
+impl From<bool> for SubscriptionChange {
+    /// `Added` for `true` (a subscribe), `Removed` for `false` (an unsubscribe).
+    fn from(add: bool) -> Self {
         if add { Self::Added } else { Self::Removed }
+    }
+}
+
+impl TryFrom<&Message> for SubscriptionChange {
+    /// The message is neither a subscribe nor an unsubscribe.
+    type Error = ();
+
+    fn try_from(msg: &Message) -> Result<Self, Self::Error> {
+        match msg.get_type() {
+            SubscribeType(_) => Ok(Self::Added),
+            UnsubscribeType(_) => Ok(Self::Removed),
+            _ => Err(()),
+        }
     }
 }
 
