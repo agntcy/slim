@@ -559,6 +559,62 @@ mod tests {
         client_processor.shutdown().await.ok();
     }
 
+    /// A negotiated incoming Remote connection is reported to the server's
+    /// controller with the link id of the connection.
+    #[tokio::test]
+    async fn test_remote_link_negotiated_is_sent_to_controller() {
+        use slim_config::conn_type::ConnType;
+        use slim_datapath::controller_events::DataPlaneEvent;
+
+        let port = reserve_local_port();
+        let mut server_conf = ServerConfig::with_endpoint(&format!("127.0.0.1:{port}"));
+        server_conf.tls_setting.insecure = true;
+
+        let server_processor = MessageProcessor::new();
+        let mut server_events = server_processor
+            .register_controller_events()
+            .expect("controller events already registered");
+        let server_token = server_processor
+            .run_server(&server_conf)
+            .await
+            .expect("error starting server");
+        wait_for_server_ready(&format!("127.0.0.1:{port}"), 40).await;
+
+        let client_processor = MessageProcessor::new();
+        let mut client_config = ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}"));
+        client_config.tls_setting.insecure = true;
+        client_config.connection_type = ConnType::Remote;
+
+        let (_, conn_index) = client_processor
+            .connect(
+                client_config,
+                None,
+                Some(SocketAddr::from(([127, 0, 0, 1], port))),
+            )
+            .await
+            .expect("error creating channel");
+        let link_id = client_processor
+            .connection_table()
+            .get(conn_index)
+            .and_then(|c| c.link_id())
+            .expect("negotiated connection has a link id");
+
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), server_events.recv())
+            .await
+            .expect("timeout waiting for controller event")
+            .expect("controller events channel closed");
+        match event {
+            DataPlaneEvent::LinkNegotiated {
+                link_id: received, ..
+            } => assert_eq!(received, link_id),
+            other => panic!("unexpected event {other:?}"),
+        }
+
+        server_token.cancel();
+        client_processor.shutdown().await.ok();
+        server_processor.shutdown().await.ok();
+    }
+
     #[test]
     fn test_conn_type_index_stability() {
         use slim_config::conn_type::ConnType;

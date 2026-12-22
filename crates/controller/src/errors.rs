@@ -33,6 +33,9 @@ pub enum ControllerError {
     #[error("malformed name: {0}")]
     MalformedName(String),
 
+    #[error("failed to register the controller with the data plane")]
+    DataPlaneRegistration(#[source] DataPathError),
+
     // Propagated lower-level errors
     #[error("datapath error")]
     Datapath(#[from] DataPathError),

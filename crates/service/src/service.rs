@@ -809,7 +809,7 @@ impl Service {
             self.config.dataplane_servers(),
             self.config.dataplane_clients(),
             auth_provider,
-        );
+        )?;
 
         controller.run().await?;
 

@@ -36,12 +36,9 @@ use slim_config::client::{
 };
 use slim_config::grpc::client::AuthenticationConfig as ClientAuthenticationConfig;
 use slim_config::server::AuthenticationConfig;
-use slim_datapath::api::{
-    MessageType::Link as LinkMessageType, MessageType::Subscribe,
-    MessageType::SubscriptionAck as SubscriptionAckType, MessageType::Unsubscribe,
-    ProtoMessage as DataPlaneMessage,
-};
+use slim_datapath::api::ProtoMessage as DataPlaneMessage;
 use slim_datapath::api::{NameId, ProtoName};
+use slim_datapath::controller_events::{DataPlaneEvent, SubscriptionChange};
 use slim_datapath::message_processing::MessageProcessor;
 use slim_datapath::messages::utils::SlimHeaderFlags;
 use slim_datapath::tables::{ConnType, SubscriptionTable};
@@ -254,9 +251,10 @@ pub struct ControlPlane {
     /// controller
     controller: ControllerService,
 
-    /// channel to receive message from the datapath
-    /// to be used in listen_from_data_plane
-    rx_slim_option: Option<mpsc::Receiver<Result<DataPlaneMessage, Status>>>,
+    /// channel to receive events (subscription acks included) from the
+    /// datapath, to be used in listen_from_data_plane. `None` once the listener
+    /// started.
+    rx: Option<mpsc::Receiver<DataPlaneEvent>>,
 }
 
 /// ControllerServiceInternal implements Drop trait to cancel all running listeners and
@@ -409,16 +407,21 @@ impl ControlPlane {
     /// * `pubsub_servers` - A slice of server configurations for pub/sub connections.
     /// # Returns
     /// A new instance of ControlPlane.
-    pub fn new(config: ControlPlaneSettings) -> Self {
-        // create local connection with the message processor
-        let (_, tx_slim, rx_slim) = config
+    /// # Errors
+    /// Returns [`ControllerError::DataPlaneRegistration`] if the controller
+    /// cannot be registered with the message processor, e.g. because another
+    /// live controller is already registered with it.
+    pub fn new(config: ControlPlaneSettings) -> Result<Self, ControllerError> {
+        // connect to the message processor: send messages into the data plane
+        // with tx_slim, receive its events on rx
+        let (tx_slim, rx) = config
             .message_processor
-            .register_local_connection(true)
-            .unwrap();
+            .register_controller()
+            .map_err(ControllerError::DataPlaneRegistration)?;
 
         let (signal, watch) = drain::channel();
 
-        ControlPlane {
+        Ok(ControlPlane {
             servers: config.servers,
             clients: config.clients.clone(),
             controller: ControllerService {
@@ -445,8 +448,8 @@ impl ControlPlane {
                 }),
             },
             drain_signal: parking_lot::RwLock::new(Some(signal)),
-            rx_slim_option: Some(rx_slim),
-        }
+            rx: Some(rx),
+        })
     }
 
     /// Take an existing ControlPlane instance and return a new one with the provided clients.
@@ -473,10 +476,7 @@ impl ControlPlane {
     /// register in the background, retrying with the configured backoff, so an
     /// unreachable or rejecting control plane is only reported in the logs.
     pub async fn run(&mut self) -> Result<(), ControllerError> {
-        let rx = self
-            .rx_slim_option
-            .take()
-            .ok_or(ControllerError::AlreadyStarted)?;
+        let rx = self.rx.take().ok_or(ControllerError::AlreadyStarted)?;
 
         // Collect servers to avoid borrowing self both mutably and immutably
         let servers = self.servers.clone();
@@ -563,7 +563,7 @@ impl ControlPlane {
 
     async fn listen_from_data_plane(
         &mut self,
-        mut rx: mpsc::Receiver<Result<DataPlaneMessage, Status>>,
+        mut rx: mpsc::Receiver<DataPlaneEvent>,
     ) -> Result<(), ControllerError> {
         let cancellation_token = CancellationToken::new();
         let cancellation_token_clone = cancellation_token.clone();
@@ -585,38 +585,13 @@ impl ControlPlane {
             let mut drain_fut = std::pin::pin!(watch.signaled());
             loop {
                 tokio::select! {
-                    next = rx.recv() => {
-                        match next {
-                            Some(res) => {
-                                match res {
-                                    Ok(msg) => {
-                                        debug!("Received message {:?} from data plane, forwarding to control plane", msg);
-                                        match msg.get_type() {
-                                            Subscribe(_) => {
-                                                controller.handle_subscribe_message(msg.get_dst(), &clients).await;
-                                            }
-                                            Unsubscribe(_) => {
-                                                controller.handle_unsubscribe_message(msg.get_dst(), &clients).await;
-                                            }
-                                            SubscriptionAckType(_) => {
-                                                controller.inner.subscription_manager.resolve_ack(msg.get_subscription_ack());
-                                            }
-                                            LinkMessageType(link) => {
-                                                controller.handle_link_received(link, &clients).await;
-                                            }
-                                            _ => {
-                                                debug!("Ignoring unexpected message type from dataplane: {:?}", msg.get_type());
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        error!(error = %e.chain(), "received error from the data plane");
-                                        continue;
-                                    }
-                                }
+                    event = rx.recv() => {
+                        match event {
+                            Some(event) => {
+                                controller.handle_data_plane_event(event, &clients).await;
                             }
                             None => {
-                                debug!("Data plane receiver channel closed.");
+                                debug!("Data plane events channel closed.");
                                 break;
                             }
                         }
@@ -1707,6 +1682,29 @@ impl ControllerService {
         Ok(())
     }
 
+    /// Tell the control plane about an event of the data plane of this node.
+    async fn handle_data_plane_event(&self, event: DataPlaneEvent, clients: &[ClientConfig]) {
+        debug!(?event, "received event from data plane");
+        match event {
+            DataPlaneEvent::LocalSubscription { change, name }
+            | DataPlaneEvent::RemoteSubscription { change, name, .. } => match change {
+                SubscriptionChange::Added => self.handle_subscribe_message(name, clients).await,
+                SubscriptionChange::Removed => self.handle_unsubscribe_message(name, clients).await,
+            },
+            DataPlaneEvent::SubscriptionsLost { names, .. } => {
+                for name in names {
+                    self.handle_unsubscribe_message(name, clients).await;
+                }
+            }
+            DataPlaneEvent::LinkNegotiated { link_id, .. } => {
+                self.handle_link_received(link_id, clients).await;
+            }
+            DataPlaneEvent::SubscriptionAck(ack) => {
+                self.inner.subscription_manager.resolve_ack(&ack);
+            }
+        }
+    }
+
     async fn handle_subscribe_message(&self, dst: ProtoName, clients: &[ClientConfig]) {
         let mut sub_vec = vec![];
 
@@ -1739,21 +1737,7 @@ impl ControllerService {
 
     /// Called when the data plane completes a link negotiation for a remote
     /// incoming connection. Notifies the control-plane so it can claim the link.
-    async fn handle_link_received(
-        &self,
-        link: &slim_datapath::api::ProtoLink,
-        clients: &[ClientConfig],
-    ) {
-        use slim_datapath::api::ProtoLinkType;
-
-        let link_id = match &link.link_type {
-            Some(ProtoLinkType::LinkNegotiation(payload)) => &payload.link_id,
-            _ => {
-                debug!("handle_link_received: ignoring link message without negotiation payload");
-                return;
-            }
-        };
-
+    async fn handle_link_received(&self, link_id: String, clients: &[ClientConfig]) {
         if link_id.is_empty() {
             debug!("handle_link_received: ignoring link message with empty link_id");
             return;
@@ -1776,7 +1760,7 @@ impl ControllerService {
                     id: 0,
                     connection_type: ConnectionType::Remote as i32,
                     config_data: String::new(),
-                    link_id: Some(link_id.clone()),
+                    link_id: Some(link_id),
                     direction: ConnectionDirection::Incoming as i32,
                     peer_node_id: None,
                 }],
@@ -2688,7 +2672,8 @@ mod tests {
             message_processor: message_processor_server,
             connection_details: vec![from_server_config(&server_config)],
             auth_provider: None,
-        });
+        })
+        .unwrap();
 
         let control_plane_client = ControlPlane::new(ControlPlaneSettings {
             id: client_name.to_string(),
@@ -2700,7 +2685,8 @@ mod tests {
             message_processor: message_processor_client,
             connection_details: vec![],
             auth_provider: None,
-        });
+        })
+        .unwrap();
 
         (control_plane_server, control_plane_client, client_config)
     }
@@ -2811,6 +2797,7 @@ mod tests {
             connection_details: vec![],
             auth_provider: None,
         })
+        .unwrap()
     }
 
     fn config_command_notification(i: usize) -> ControlMessage {
@@ -2970,6 +2957,7 @@ mod tests {
             connection_details: vec![],
             auth_provider: None,
         })
+        .unwrap()
         .with_clients(vec![client_config.clone()]);
         assert_eq!(
             client
@@ -3000,7 +2988,8 @@ mod tests {
             message_processor: MessageProcessor::new(),
             connection_details: vec![],
             auth_provider: None,
-        });
+        })
+        .unwrap();
         let controller = client.controller.clone();
 
         let (tx_a, rx_a) = mpsc::channel(1);
@@ -3471,7 +3460,8 @@ mod tests {
             message_processor: MessageProcessor::new(),
             connection_details: vec![],
             auth_provider: None,
-        });
+        })
+        .unwrap();
         assert!(two_clients.run().await.is_err());
         assert!(
             two_clients
@@ -3499,6 +3489,49 @@ mod tests {
                 "run() accepted the endpoint {endpoint:?}"
             );
         }
+    }
+
+    /// A message processor has a single live controller. Once a controller is
+    /// dropped, for example after `run()` failed, a new one can be built on the
+    /// same message processor, as when `Service::run` is retried.
+    #[tokio::test]
+    async fn control_plane_can_be_rebuilt_after_previous_dropped() {
+        let message_processor = MessageProcessor::new();
+        let settings = |clients: Vec<ClientConfig>| ControlPlaneSettings {
+            id: "rebuilt".to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients,
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: message_processor.clone(),
+            connection_details: vec![],
+            auth_provider: None,
+        };
+
+        let bad = ClientConfig::with_endpoint("foo://localhost:1");
+        let mut first = ControlPlane::new(settings(vec![bad])).unwrap();
+
+        // A second controller cannot register while the first is alive.
+        assert!(matches!(
+            ControlPlane::new(settings(vec![])),
+            Err(ControllerError::DataPlaneRegistration(
+                slim_datapath::errors::DataPathError::ControllerAlreadyRegistered
+            ))
+        ));
+
+        assert!(first.run().await.is_err());
+        drop(first);
+
+        let mut second = ControlPlane::new(settings(vec![])).unwrap();
+        second.run().await.unwrap();
+        assert!(matches!(
+            ControlPlane::new(settings(vec![])),
+            Err(ControllerError::DataPlaneRegistration(
+                slim_datapath::errors::DataPathError::ControllerAlreadyRegistered
+            ))
+        ));
+        second.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -4395,6 +4428,7 @@ mod tests {
             connection_details: vec![],
             auth_provider: None,
         })
+        .unwrap()
         .controller
         .clone()
     }
@@ -4441,5 +4475,246 @@ mod tests {
         };
         assert!(!ack.connections_status[0].success);
         assert!(ack.connections_status[0].error_msg.contains("target:9090"));
+    }
+
+    // ── data plane events ─────────────────────────────────────────────────────
+
+    /// The queued notifications, as (routes_to_set, routes_to_delete,
+    /// connections_received link ids).
+    type QueuedCommand = (Vec<ProtoName>, Vec<ProtoName>, Vec<String>);
+
+    fn queued_commands(controller: &ControllerService) -> Vec<QueuedCommand> {
+        let names = |routes: &[v1::Route]| -> Vec<ProtoName> {
+            routes.iter().map(|r| r.name.clone().unwrap()).collect()
+        };
+        controller
+            .inner
+            .pending_notifications
+            .lock()
+            .iter()
+            .map(|m| match &m.payload {
+                Some(Payload::ConfigCommand(c)) => {
+                    assert!(c.connections_to_create.is_empty());
+                    assert!(c.connections_to_delete.is_empty());
+                    assert!(!c.reconcile);
+                    (
+                        names(&c.routes_to_set),
+                        names(&c.routes_to_delete),
+                        c.connections_received
+                            .iter()
+                            .map(|e| {
+                                assert_eq!(e.connection_type, ConnectionType::Remote as i32);
+                                assert_eq!(e.direction, ConnectionDirection::Incoming as i32);
+                                e.link_id.clone().unwrap()
+                            })
+                            .collect(),
+                    )
+                }
+                other => panic!("unexpected payload {other:?}"),
+            })
+            .collect()
+    }
+
+    fn event_name(name: &str) -> ProtoName {
+        ProtoName::from_strings(["org", "ns", name]).with_id(1)
+    }
+
+    #[tokio::test]
+    async fn test_local_subscription_events_notify_control_plane() {
+        let controller = make_controller(vec![]);
+        let name = event_name("local");
+        controller
+            .handle_data_plane_event(
+                DataPlaneEvent::LocalSubscription {
+                    change: SubscriptionChange::Added,
+                    name: name.clone(),
+                },
+                &[],
+            )
+            .await;
+        controller
+            .handle_data_plane_event(
+                DataPlaneEvent::LocalSubscription {
+                    change: SubscriptionChange::Removed,
+                    name: name.clone(),
+                },
+                &[],
+            )
+            .await;
+        assert_eq!(
+            queued_commands(&controller),
+            vec![
+                (vec![name.clone()], vec![], vec![]),
+                (vec![], vec![name], vec![]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_remote_subscription_events_notify_control_plane() {
+        let controller = make_controller(vec![]);
+        let name = event_name("remote");
+        for change in [SubscriptionChange::Added, SubscriptionChange::Removed] {
+            controller
+                .handle_data_plane_event(
+                    DataPlaneEvent::RemoteSubscription {
+                        change,
+                        conn_index: 3,
+                        source: event_name("remote-app"),
+                        name: name.clone(),
+                    },
+                    &[],
+                )
+                .await;
+        }
+        assert_eq!(
+            queued_commands(&controller),
+            vec![
+                (vec![name.clone()], vec![], vec![]),
+                (vec![], vec![name], vec![]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_subscriptions_lost_event_notifies_control_plane_per_name() {
+        let controller = make_controller(vec![]);
+        let (a, b) = (event_name("lost-a"), event_name("lost-b"));
+        controller
+            .inner
+            .route_subscription_ids
+            .lock()
+            .insert((a.clone(), 3), 11);
+        controller
+            .handle_data_plane_event(
+                DataPlaneEvent::SubscriptionsLost {
+                    conn_index: 3,
+                    names: vec![a.clone(), b.clone()],
+                },
+                &[],
+            )
+            .await;
+        assert_eq!(
+            queued_commands(&controller),
+            vec![(vec![], vec![a], vec![]), (vec![], vec![b], vec![])]
+        );
+        assert!(controller.inner.route_subscription_ids.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_link_negotiated_event_notifies_control_plane() {
+        let controller = make_controller(vec![]);
+        controller
+            .handle_data_plane_event(
+                DataPlaneEvent::LinkNegotiated {
+                    conn_index: 4,
+                    link_id: "link-42".to_string(),
+                },
+                &[],
+            )
+            .await;
+        // An empty link id is ignored.
+        controller
+            .handle_data_plane_event(
+                DataPlaneEvent::LinkNegotiated {
+                    conn_index: 5,
+                    link_id: String::new(),
+                },
+                &[],
+            )
+            .await;
+        assert_eq!(
+            queued_commands(&controller),
+            vec![(vec![], vec![], vec!["link-42".to_string()])]
+        );
+    }
+
+    /// A subscription of a local application reaches the controller through
+    /// the data plane events channel once the controller runs.
+    #[tokio::test]
+    async fn test_controller_receives_data_plane_events() {
+        let message_processor = MessageProcessor::new();
+        let mut control_plane = ControlPlane::new(ControlPlaneSettings {
+            id: "events-node".to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients: vec![],
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: message_processor.clone(),
+            connection_details: vec![],
+            auth_provider: None,
+        })
+        .unwrap();
+        // A second controller on the same data plane gets no events.
+        assert!(message_processor.register_controller_events().is_none());
+        control_plane.run().await.unwrap();
+        let controller = control_plane.controller.clone();
+
+        let (conn, tx_app, _rx_app) = message_processor.register_local_connection(false).unwrap();
+        let name = event_name("app-service");
+        let sub = DataPlaneMessage::builder()
+            .source(event_name("app"))
+            .destination(name.clone())
+            .incoming_conn(conn)
+            .build_subscribe()
+            .unwrap();
+        tx_app.send(Ok(sub)).await.unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while controller.inner.pending_notifications.lock().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "event not delivered to the controller"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            queued_commands(&controller),
+            vec![(vec![name], vec![], vec![])]
+        );
+
+        control_plane.shutdown().await.unwrap();
+    }
+
+    /// The ack of a subscription the controller sends reaches the
+    /// SubscriptionManager through the data plane events channel.
+    #[tokio::test]
+    async fn test_controller_receives_subscription_acks() {
+        let message_processor = MessageProcessor::new();
+        let mut control_plane = ControlPlane::new(ControlPlaneSettings {
+            id: "acks-node".to_string(),
+            domain_name: None,
+            servers: vec![],
+            clients: vec![],
+            outbound_clients: vec![],
+            dataplane_clients: vec![],
+            message_processor: message_processor.clone(),
+            connection_details: vec![],
+            auth_provider: None,
+        })
+        .unwrap();
+        control_plane.run().await.unwrap();
+        let controller = control_plane.controller.clone();
+
+        let (conn, _tx_app, _rx_app) = message_processor.register_local_connection(false).unwrap();
+        let name = event_name("acked-service");
+        let sub = DataPlaneMessage::builder()
+            .source(name.clone().with_id(NameId::NULL_COMPONENT))
+            .destination(name)
+            .identity("")
+            .flags(SlimHeaderFlags::default().with_recv_from(conn))
+            .build_subscribe()
+            .unwrap();
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            controller.send_subscribe_message_with_ack(sub),
+        )
+        .await
+        .expect("subscription ack not delivered to the controller");
+        assert!(result.is_ok(), "subscription failed: {result:?}");
+
+        control_plane.shutdown().await.unwrap();
     }
 }
