@@ -98,15 +98,16 @@ impl ControllerService for SouthboundApiService {
             {
                 Ok(r) => r,
                 Err(e) => {
-                    tracing::error!("southbound: registration failed: {e}");
-                    // Send an explicit rejection so the node knows to stop retrying.
+                    tracing::error!("southbound: registration failed: {}", e.error);
+                    // Send an explicit rejection so the node can log why and retry.
                     let rejection = ControlMessage {
                         message_id: Uuid::new_v4().to_string(),
                         payload: Some(Payload::RegisterNodeResponse(RegisterNodeResponse {
-                            original_message_id: String::new(),
+                            original_message_id: e.request_message_id,
                             success: false,
                             connections: vec![],
                             routes: vec![],
+                            reason: e.reason.to_string(),
                         })),
                     };
                     let _ = tx.send(Ok(rejection));
@@ -134,6 +135,38 @@ impl ControllerService for SouthboundApiService {
     }
 }
 
+/// Why a registration attempt was rejected.
+struct RegisterFailure {
+    /// Detailed error, logged on the control plane only.
+    error: Error,
+    /// Generic reason sent to the node. The node is not authenticated yet, so
+    /// internal error details must not leak to it.
+    reason: &'static str,
+    /// Id of the request being rejected, when one was received.
+    request_message_id: String,
+}
+
+impl RegisterFailure {
+    fn new(error: Error, reason: &'static str) -> Self {
+        Self {
+            error,
+            reason,
+            request_message_id: String::new(),
+        }
+    }
+
+    fn for_request(mut self, request_message_id: &str) -> Self {
+        self.request_message_id = request_message_id.to_string();
+        self
+    }
+}
+
+impl From<Error> for RegisterFailure {
+    fn from(error: Error) -> Self {
+        Self::new(error, "registration failed, retry later")
+    }
+}
+
 /// Wait for the RegisterNodeRequest with a timeout, save the node, register
 /// the stream, and return the (node ID, stream epoch). Returns empty string
 /// and epoch 0 if no register message arrived.
@@ -147,7 +180,7 @@ async fn receive_register(
     tx: &mpsc::UnboundedSender<Result<ControlMessage, Status>>,
     authenticator: &DomainAuthenticator,
     node_connection_params: &crate::config::NodeConnectionParams,
-) -> Result<(String, u64)> {
+) -> std::result::Result<(String, u64), RegisterFailure> {
     let msg = tokio::time::timeout(Duration::from_secs(REGISTER_TIMEOUT_SECS), stream.message())
         .await
         .map_err(|e| {
@@ -165,31 +198,43 @@ async fn receive_register(
     let reg_req = match msg.payload {
         Some(Payload::RegisterNodeRequest(r)) => r,
         other => {
-            return Err(Error::InvalidInput(format!(
-                "expected RegisterNodeRequest, got {:?}",
-                other.as_ref().map(std::mem::discriminant)
-            )));
+            return Err(RegisterFailure::new(
+                Error::InvalidInput(format!(
+                    "expected RegisterNodeRequest, got {:?}",
+                    other.as_ref().map(std::mem::discriminant)
+                )),
+                "expected RegisterNodeRequest as the first message",
+            )
+            .for_request(&request_message_id));
         }
     };
 
     // Verify domain membership before proceeding with registration.
     let claimed_domain = reg_req.domain_name.as_deref().unwrap_or("");
     if claimed_domain.is_empty() && !matches!(authenticator, DomainAuthenticator::Noop) {
-        return Err(Error::InvalidInput(format!(
-            "node '{}' must specify a domain_name when auth is required",
-            reg_req.node_id,
-        )));
+        return Err(RegisterFailure::new(
+            Error::InvalidInput(format!(
+                "node '{}' must specify a domain_name when auth is required",
+                reg_req.node_id,
+            )),
+            "domain_name is required",
+        )
+        .for_request(&request_message_id));
     }
     authenticator
         .verify_domain_membership(&reg_req.credentials, claimed_domain, &reg_req.node_id)
         .await
         .map_err(|status| {
-            Error::InvalidInput(format!(
-                "domain auth failed for node '{}' claiming domain '{}': {}",
-                reg_req.node_id,
-                claimed_domain,
-                status.message()
-            ))
+            RegisterFailure::new(
+                Error::InvalidInput(format!(
+                    "domain auth failed for node '{}' claiming domain '{}': {}",
+                    reg_req.node_id,
+                    claimed_domain,
+                    status.message()
+                )),
+                "domain authentication failed",
+            )
+            .for_request(&request_message_id)
         })?;
 
     let mut node_id = reg_req.node_id.clone();
@@ -220,7 +265,8 @@ async fn receive_register(
             created_at: std::time::SystemTime::now(),
             last_updated: std::time::SystemTime::now(),
         })
-        .await?;
+        .await
+        .map_err(|e| RegisterFailure::from(e).for_request(&request_message_id))?;
 
     let stream_epoch = cmd_handler.add_stream(&node_id, tx.clone()).await;
 
@@ -238,6 +284,7 @@ async fn receive_register(
             success: true,
             connections,
             routes,
+            reason: String::new(),
         })),
     };
     tx.send(Ok(response)).ok();

@@ -1,0 +1,20 @@
+{
+  "name": "slimctl",
+  "displayName": "SLIM CLI (slimctl)",
+  "version": "1.0.0",
+  "description": "Install and verify slimctl, the SLIM CLI, from Claude Code. Uses Homebrew on macOS, WinGet on Windows, and the install script on Linux.",
+  "author": {
+    "name": "AGNTCY Contributors",
+    "email": "plugins@agntcy.org"
+  },
+  "homepage": "https://github.com/agntcy/slim",
+  "repository": "https://github.com/agntcy/slim",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agntcy",
+    "slim",
+    "slimctl",
+    "messaging",
+    "agents"
+  ]
+}

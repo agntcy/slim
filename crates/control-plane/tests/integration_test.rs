@@ -2533,6 +2533,14 @@ async fn test_link_spire_auth_outbound_without_mock_workload_api() {
 
 /// Start a control plane in API mode with shared_secret auth (empty initial secrets).
 async fn start_control_plane_api_mode() -> TestControlPlane {
+    start_control_plane_api_mode_with_secrets(std::collections::HashMap::new()).await
+}
+
+/// Like `start_control_plane_api_mode`, with shared secrets configured for the
+/// given domains.
+async fn start_control_plane_api_mode_with_secrets(
+    secrets: std::collections::HashMap<String, String>,
+) -> TestControlPlane {
     let permit = CP_TEST_SLOTS
         .clone()
         .acquire_owned()
@@ -2554,9 +2562,7 @@ async fn start_control_plane_api_mode() -> TestControlPlane {
         reconciler: test_reconciler_config(),
         topology: TopologySettings {
             config: TopologyConfig::ApiManaged,
-            auth: Some(RegistrationAuthConfig::SharedSecret {
-                secrets: std::collections::HashMap::new(),
-            }),
+            auth: Some(RegistrationAuthConfig::SharedSecret { secrets }),
         },
         ..Default::default()
     };
@@ -2979,4 +2985,141 @@ async fn test_duplicate_listener_endpoint_fails_to_start() {
     );
 
     drop(permit);
+}
+
+// =============================================================================
+// Registration rejection reason
+// =============================================================================
+
+/// Open a raw control channel on the southbound API, send `first` as the first
+/// message and return the first `RegisterNodeResponse` the control plane sends.
+async fn southbound_register_response(
+    southbound_port: u16,
+    first: slim_control_plane::api::proto::controller::proto::v1::control_message::Payload,
+) -> slim_control_plane::api::proto::controller::proto::v1::RegisterNodeResponse {
+    use slim_control_plane::api::proto::controller::proto::v1::ControlMessage;
+    use slim_control_plane::api::proto::controller::proto::v1::control_message::Payload;
+    use slim_control_plane::api::proto::controller::proto::v1::controller_service_client::ControllerServiceClient;
+
+    let mut client =
+        ControllerServiceClient::connect(format!("http://127.0.0.1:{southbound_port}"))
+            .await
+            .expect("failed to connect to the southbound API");
+    let msg = ControlMessage {
+        message_id: "test-message".to_string(),
+        payload: Some(first),
+    };
+    // Keep the request stream open so the control plane, not the client, ends it.
+    let requests = tokio_stream::once(msg).chain(tokio_stream::pending());
+    let mut responses = client
+        .open_control_channel(tonic::Request::new(requests))
+        .await
+        .expect("failed to open the control channel")
+        .into_inner();
+
+    let reply = tokio::time::timeout(Duration::from_secs(10), responses.next())
+        .await
+        .expect("timed out waiting for a registration response")
+        .expect("stream closed without a response")
+        .expect("stream error");
+    match reply.payload {
+        Some(Payload::RegisterNodeResponse(resp)) => resp,
+        other => panic!("expected RegisterNodeResponse, got {other:?}"),
+    }
+}
+
+/// A stream whose first message is not `RegisterNodeRequest` is rejected with an
+/// explicit reason, so the node can log why registration failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_register_rejection_reports_reason_for_wrong_first_message() {
+    use slim_control_plane::api::proto::controller::proto::v1::{
+        RouteListRequest, control_message::Payload,
+    };
+
+    init_tracing();
+    let cp = start_control_plane(full_mesh_topology()).await;
+
+    let resp = southbound_register_response(
+        cp.southbound_port,
+        Payload::RouteListRequest(RouteListRequest {}),
+    )
+    .await;
+
+    assert!(!resp.success);
+    assert_eq!(resp.original_message_id, "test-message");
+    assert_eq!(
+        resp.reason,
+        "expected RegisterNodeRequest as the first message"
+    );
+
+    stop_control_plane(cp).await;
+}
+
+/// With registration auth enabled, a node that does not name its domain is
+/// rejected with an explicit reason that carries no internal detail.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_register_rejection_reports_reason_for_missing_domain() {
+    use slim_control_plane::api::proto::controller::proto::v1::{
+        RegisterNodeRequest, control_message::Payload,
+    };
+
+    init_tracing();
+    let cp = start_control_plane_api_mode().await;
+
+    let resp = southbound_register_response(
+        cp.southbound_port,
+        Payload::RegisterNodeRequest(RegisterNodeRequest {
+            node_id: "no-domain-node".to_string(),
+            domain_name: None,
+            ..Default::default()
+        }),
+    )
+    .await;
+
+    assert!(!resp.success);
+    assert_eq!(resp.original_message_id, "test-message");
+    assert_eq!(resp.reason, "domain_name is required");
+    assert!(!resp.reason.contains("no-domain-node"));
+
+    stop_control_plane(cp).await;
+}
+
+/// A node that fails domain authentication gets a generic reason: it must not
+/// learn why (unknown domain, wrong secret) or see the authenticator's message.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_register_rejection_hides_domain_authentication_details() {
+    use slim_control_plane::api::proto::controller::proto::v1::{
+        RegisterNodeRequest, control_message::Payload,
+    };
+
+    init_tracing();
+    let secrets = std::collections::HashMap::from([(
+        "known-domain".to_string(),
+        "0123456789abcdef0123456789abcdef".to_string(),
+    )]);
+    let cp = start_control_plane_api_mode_with_secrets(secrets).await;
+
+    // An unknown domain and a wrong secret for a known domain are rejected the
+    // same way.
+    for domain in ["unknown-domain", "known-domain"] {
+        let resp = southbound_register_response(
+            cp.southbound_port,
+            Payload::RegisterNodeRequest(RegisterNodeRequest {
+                node_id: "intruder".to_string(),
+                domain_name: Some(domain.to_string()),
+                credentials: "wrong-secret".to_string(),
+                ..Default::default()
+            }),
+        )
+        .await;
+
+        assert!(!resp.success, "domain {domain}");
+        assert_eq!(resp.original_message_id, "test-message", "domain {domain}");
+        assert_eq!(
+            resp.reason, "domain authentication failed",
+            "domain {domain}"
+        );
+    }
+
+    stop_control_plane(cp).await;
 }

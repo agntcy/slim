@@ -587,6 +587,13 @@ impl TokenProvider for SharedSecret {
             inner: Arc::new(internal),
         })
     }
+
+    fn credential_expires_at(&self) -> Option<std::time::SystemTime> {
+        let issued = self.get_current_timestamp();
+        Some(crate::traits::unix_time(
+            issued.saturating_add(self.inner.validity_window.as_secs()),
+        ))
+    }
 }
 
 impl Verifier for SharedSecret {
@@ -636,6 +643,16 @@ impl Verifier for SharedSecret {
         }
 
         self.record_replay(nonce, ts, now)
+    }
+
+    fn member_credential_expires_at(
+        &self,
+        token: impl AsRef<str>,
+    ) -> Option<std::time::SystemTime> {
+        let (_, issued, ..) = self.parse_token(token.as_ref()).ok()?;
+        Some(crate::traits::unix_time(
+            issued.saturating_add(self.inner.validity_window.as_secs()),
+        ))
     }
 
     async fn get_public_key(&self, token: impl AsRef<str> + Send) -> Result<Vec<u8>, AuthError> {
@@ -978,6 +995,40 @@ mod tests {
         assert!(s.verify(t2.clone()).is_ok());
         assert!(s.verify(t1).is_err());
         assert!(s.verify(t2).is_err());
+    }
+
+    #[test]
+    fn credential_expires_at_is_one_validity_window_from_now() {
+        let s = SharedSecret::builder("svc", &valid_secret())
+            .validity_window(Duration::from_secs(120))
+            .build()
+            .unwrap();
+        let before = s.get_current_timestamp();
+        let expires = s
+            .credential_expires_at()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let after = s.get_current_timestamp();
+        assert!((before + 120..=after + 120).contains(&expires));
+    }
+
+    #[test]
+    fn a_members_credential_expires_one_validity_window_after_it_was_issued() {
+        let s = SharedSecret::builder("svc", &valid_secret())
+            .validity_window(Duration::from_secs(120))
+            .build()
+            .unwrap();
+        let token = s.get_token().unwrap();
+        let issued: u64 = token.split(':').nth(1).unwrap().parse().unwrap();
+
+        let expires = s.member_credential_expires_at(&token).unwrap();
+        assert_eq!(
+            expires,
+            std::time::UNIX_EPOCH + Duration::from_secs(issued + 120)
+        );
+        assert_eq!(s.member_credential_expires_at("not-a-token"), None);
     }
 
     #[test]

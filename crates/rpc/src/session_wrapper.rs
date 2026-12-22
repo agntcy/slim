@@ -141,6 +141,11 @@ impl SessionTx {
 }
 
 impl SessionRx {
+    #[cfg(test)]
+    pub(crate) fn from_receiver(rx: AppChannelReceiver) -> Self {
+        Self { rx }
+    }
+
     /// Receive a message from the session with optional timeout.
     ///
     /// Returns `Err(SessionError::SessionClosed)` when the channel is gone,

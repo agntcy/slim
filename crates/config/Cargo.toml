@@ -1,6 +1,6 @@
 [package]
 name = "agntcy-slim-config"
-version = "0.18.1"
+version = "0.18.3"
 edition = { workspace = true }
 license = { workspace = true }
 description = "Configuration utilities"
@@ -75,6 +75,10 @@ http = { workspace = true }
 percent-encoding = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4", "js"] }
+
+[target.'cfg(windows)'.dependencies]
+async-io = { workspace = true }
+uds_windows = { workspace = true }
 
 [build-dependencies]
 protoc-bin-vendored = { workspace = true }
