@@ -80,6 +80,17 @@ pub enum DataPlaneEvent {
     /// ended or failed. The data plane does not reconnect Remote connections,
     /// so the link stays down until the controller re-creates it.
     ///
+    /// Sent for every outgoing Remote connection, whoever created it: also
+    /// for one created from the static `dataplane.clients` with a Remote
+    /// connection type, which the controller ignores as it is not a link of
+    /// the desired state of the control plane.
+    ///
+    /// Also sent when the remote rejects the connection (`PermissionDenied`
+    /// on the stream). The controller then keeps re-creating a desired link
+    /// with backoff, at most every 30 s, and logs each failed attempt at
+    /// warn with its error, until the remote accepts it or the control plane
+    /// removes the link.
+    ///
     /// Not sent when the node closes the connection itself (a
     /// [`disconnect`](crate::message_processing::MessageProcessor::disconnect)
     /// or a drain), nor for incoming Remote connections or connections of any

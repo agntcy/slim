@@ -1906,6 +1906,10 @@ impl MessageProcessor {
                                     }
                                     Err(e) => {
                                         if e.code() == tonic::Code::PermissionDenied {
+                                            // The data plane does not retry. The
+                                            // controller re-creates a link of its
+                                            // desired state on the `LinkDown` that
+                                            // follows, with backoff.
                                             warn!(
                                                 %conn_index,
                                                 message = %e.message(),
