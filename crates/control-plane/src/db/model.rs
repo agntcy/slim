@@ -388,6 +388,18 @@ pub struct Link {
     pub created_at: SystemTime,
     #[diesel(deserialize_as = DbTimestamp, serialize_as = DbTimestamp)]
     pub last_updated: SystemTime,
+    /// Highest link epoch accepted for the claim of the link: the epoch the
+    /// source node set on the negotiation of the connection whose report
+    /// claimed it (see [`link_epoch_to_db`]). A re-claim by a report with an
+    /// older epoch is refused. 0 = unknown.
+    pub link_epoch: i64,
+}
+
+/// Convert a link epoch from the wire (u64, 0 = unknown) to its stored form.
+/// Epochs are UNIX microseconds, far below `i64::MAX`; a larger value is
+/// clamped.
+pub fn link_epoch_to_db(link_epoch: u64) -> i64 {
+    i64::try_from(link_epoch).unwrap_or(i64::MAX)
 }
 
 impl Link {
@@ -572,6 +584,7 @@ mod tests {
             status_msg: String::new(),
             created_at: std::time::SystemTime::now(),
             last_updated: std::time::SystemTime::now(),
+            link_epoch: 0,
         };
         assert_eq!(link.storage_key(), "src|dst|ep:9000|lid");
     }
@@ -590,6 +603,7 @@ mod tests {
             status_msg: String::new(),
             created_at: std::time::SystemTime::now(),
             last_updated: std::time::SystemTime::now(),
+            link_epoch: 0,
         };
         let s = format!("{link}");
         assert!(s.contains("src"));

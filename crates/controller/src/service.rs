@@ -2112,6 +2112,7 @@ impl ControllerService {
                                         link_id: None,
                                         direction: ConnectionDirection::Outgoing as i32,
                                         peer_node_id: None,
+                                        link_epoch: 0,
                                     });
                                 }
 
@@ -2139,6 +2140,7 @@ impl ControllerService {
                                                 peer_node_id: conn
                                                     .peer_node_id()
                                                     .map(str::to_string),
+                                                link_epoch: conn.link_epoch(),
                                             });
                                         } else {
                                             error!(%cid, ?ct, "no connection entry for id");
@@ -2208,6 +2210,7 @@ impl ControllerService {
                                         ConnectionDirection::Incoming as i32
                                     },
                                     peer_node_id: conn.peer_node_id().map(str::to_string),
+                                    link_epoch: conn.link_epoch(),
                                 });
                             });
 
@@ -2284,8 +2287,13 @@ impl ControllerService {
                     self.handle_unsubscribe_message(name, clients).await;
                 }
             }
-            DataPlaneEvent::LinkNegotiated { link_id, .. } => {
-                self.handle_link_received(link_id, clients).await;
+            DataPlaneEvent::LinkNegotiated {
+                conn_index,
+                link_id,
+                link_epoch,
+            } => {
+                self.handle_link_received(conn_index, link_id, link_epoch, clients)
+                    .await;
             }
             DataPlaneEvent::LinkDown {
                 conn_index,
@@ -2329,9 +2337,24 @@ impl ControllerService {
         return self.send_or_queue_notification(ctrl, clients).await;
     }
 
-    /// Called when the data plane completes a link negotiation for a remote
-    /// incoming connection. Notifies the control-plane so it can claim the link.
-    async fn handle_link_received(&self, link_id: String, clients: &[ClientConfig]) {
+    /// Called when the data plane completes a link negotiation for the remote
+    /// incoming connection `conn_index`. Notifies the control-plane so it can
+    /// claim the link.
+    ///
+    /// The entry carries `conn_index` as its `id`: if the notification is queued
+    /// and the connection is gone by the time it is sent, it is dropped (see
+    /// [`prune_stale_connections_received`](Self::prune_stale_connections_received)).
+    /// It also carries `link_epoch`, the epoch the source node set on the
+    /// negotiation, which the control plane uses to ignore a report that is
+    /// older than the one it applied (for example one delayed in transit from
+    /// another node of the domain that held the link before).
+    async fn handle_link_received(
+        &self,
+        conn_index: u64,
+        link_id: String,
+        link_epoch: u64,
+        clients: &[ClientConfig],
+    ) {
         if link_id.is_empty() {
             debug!("handle_link_received: ignoring link message with empty link_id");
             return;
@@ -2351,12 +2374,13 @@ impl ControllerService {
                 routes_to_delete: vec![],
                 reconcile: false,
                 connections_received: vec![v1::ConnectionEntry {
-                    id: 0,
+                    id: conn_index,
                     connection_type: ConnectionType::Remote as i32,
                     config_data: String::new(),
                     link_id: Some(link_id),
                     direction: ConnectionDirection::Incoming as i32,
                     peer_node_id: None,
+                    link_epoch,
                 }],
             })),
         };
@@ -2547,7 +2571,11 @@ impl ControllerService {
         queue: &mut VecDeque<ControlMessage>,
         clients: &[ClientConfig],
     ) -> bool {
-        while let Some(front) = queue.front() {
+        while let Some(front) = queue.front_mut() {
+            if self.prune_stale_connections_received(front) {
+                queue.pop_front();
+                continue;
+            }
             let mut sent = false;
             let mut full = false;
             for c in clients {
@@ -2584,6 +2612,46 @@ impl ControllerService {
         false
     }
 
+    /// Remove from a queued notification the `connections_received` entries
+    /// whose incoming connection is gone, and return true if nothing is left
+    /// to send.
+    ///
+    /// A `connections_received` tells the control plane that this node holds
+    /// the connection of a link, and the control plane moves the link to the
+    /// node that reports it last. Replayed after the connection dropped (for
+    /// example once the control plane stream is back), it would take the link
+    /// back from the node that serves it now. An entry is alive while the
+    /// connection `id` it was queued with still exists and still carries its
+    /// link id.
+    fn prune_stale_connections_received(&self, msg: &mut ControlMessage) -> bool {
+        let Some(Payload::ConfigCommand(cmd)) = msg.payload.as_mut() else {
+            return false;
+        };
+        if cmd.connections_received.is_empty() {
+            return false;
+        }
+        let conn_table = self.inner.message_processor.connection_table();
+        cmd.connections_received.retain(|entry| {
+            let alive = conn_table
+                .get(entry.id)
+                .is_some_and(|conn| conn.link_id() == entry.link_id);
+            if !alive {
+                info!(
+                    conn_index = entry.id,
+                    link_id = entry.link_id.as_deref().unwrap_or_default(),
+                    "dropping queued connection report: the connection is gone",
+                );
+            }
+            alive
+        });
+        cmd.connections_received.is_empty()
+            && cmd.connections_to_create.is_empty()
+            && cmd.connections_to_delete.is_empty()
+            && cmd.routes_to_set.is_empty()
+            && cmd.routes_to_delete.is_empty()
+            && !cmd.reconcile
+    }
+
     /// Get a drain watch clone to pass to a task
     fn drain_watch(&self) -> Result<drain::Watch, ControllerError> {
         self.inner
@@ -2618,7 +2686,10 @@ impl ControllerService {
         );
 
         let mut failed_notifications = Vec::new();
-        for notification in notifications {
+        for mut notification in notifications {
+            if self.prune_stale_connections_received(&mut notification) {
+                continue;
+            }
             if let Err(e) = tx.send(Ok(notification)).await {
                 error!(
                     error = %e.chain(),
@@ -2964,6 +3035,7 @@ impl ControllerService {
                         v1::ConnectionDirection::Incoming as i32
                     },
                     peer_node_id: conn.peer_node_id().map(str::to_string),
+                    link_epoch: conn.link_epoch(),
                 });
             });
 
@@ -5201,14 +5273,46 @@ mod tests {
         assert!(controller.inner.route_subscription_ids.lock().is_empty());
     }
 
+    /// Add an incoming Remote connection negotiated for `link_id` to the data
+    /// plane of `controller`, and return its index.
+    fn add_incoming_link_connection(controller: &ControllerService, link_id: &str) -> u64 {
+        let (tx, _rx) = mpsc::channel(16);
+        let conn = slim_datapath::connection::Connection::new(
+            ConnType::Remote,
+            slim_datapath::connection::Channel::Server(tx),
+        )
+        .with_negotiation(link_id, "1.0.0");
+        controller
+            .inner
+            .message_processor
+            .forwarder()
+            .on_connection_established(conn, None)
+            .unwrap()
+    }
+
+    /// The link ids and connection ids of the `connections_received` of a
+    /// notification.
+    fn connections_received(msg: &ControlMessage) -> Vec<(String, u64)> {
+        match &msg.payload {
+            Some(Payload::ConfigCommand(c)) => c
+                .connections_received
+                .iter()
+                .map(|e| (e.link_id.clone().unwrap(), e.id))
+                .collect(),
+            other => panic!("unexpected payload {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn test_link_negotiated_event_notifies_control_plane() {
         let controller = make_controller(vec![]);
+        let conn_index = add_incoming_link_connection(&controller, "link-42");
         controller
             .handle_data_plane_event(
                 DataPlaneEvent::LinkNegotiated {
-                    conn_index: 4,
+                    conn_index,
                     link_id: "link-42".to_string(),
+                    link_epoch: 7,
                 },
                 &[],
             )
@@ -5219,6 +5323,7 @@ mod tests {
                 DataPlaneEvent::LinkNegotiated {
                     conn_index: 5,
                     link_id: String::new(),
+                    link_epoch: 0,
                 },
                 &[],
             )
@@ -5227,6 +5332,124 @@ mod tests {
             queued_commands(&controller),
             vec![(vec![], vec![], vec!["link-42".to_string()])]
         );
+        let pending = controller.inner.pending_notifications.lock();
+        assert_eq!(
+            connections_received(&pending[0]),
+            vec![("link-42".to_string(), conn_index)]
+        );
+        // The report carries the epoch the source set on the negotiation.
+        match &pending[0].payload {
+            Some(Payload::ConfigCommand(c)) => assert_eq!(c.connections_received[0].link_epoch, 7),
+            other => panic!("unexpected payload {other:?}"),
+        }
+    }
+
+    /// Queue a report for `link-live` and one for `link-gone` while the control
+    /// plane stream is down, then drop the connection of `link-gone`.
+    async fn queue_link_reports_and_drop_one(controller: &ControllerService) -> u64 {
+        let live = add_incoming_link_connection(controller, "link-live");
+        let gone = add_incoming_link_connection(controller, "link-gone");
+        for (conn_index, link_id) in [(gone, "link-gone"), (live, "link-live")] {
+            controller
+                .handle_data_plane_event(
+                    DataPlaneEvent::LinkNegotiated {
+                        conn_index,
+                        link_id: link_id.to_string(),
+                        link_epoch: 0,
+                    },
+                    &[],
+                )
+                .await;
+        }
+        assert_eq!(controller.inner.pending_notifications.lock().len(), 2);
+        assert!(
+            controller
+                .inner
+                .message_processor
+                .connection_table()
+                .remove(gone)
+        );
+        live
+    }
+
+    /// A report of an incoming link queued while the control plane stream was
+    /// down is not sent on reconnect once its connection is gone: the control
+    /// plane would move the link back to this node from the node that holds it
+    /// now.
+    #[tokio::test]
+    async fn test_queued_report_of_a_dropped_link_connection_is_not_replayed() {
+        let controller = make_controller(vec![]);
+        let live = queue_link_reports_and_drop_one(&controller).await;
+
+        let (tx, mut rx) = mpsc::channel(8);
+        controller
+            .send_queued_notifications(&tx, "http://127.0.0.1:1")
+            .await;
+
+        let sent = rx.try_recv().unwrap().unwrap();
+        assert_eq!(
+            connections_received(&sent),
+            vec![("link-live".to_string(), live)]
+        );
+        assert!(rx.try_recv().is_err(), "the stale report must be dropped");
+        assert!(controller.inner.pending_notifications.lock().is_empty());
+    }
+
+    /// Same as above, for a flush of the queue to a registered channel.
+    #[tokio::test]
+    async fn test_flushed_report_of_a_dropped_link_connection_is_not_sent() {
+        let controller = make_controller(vec![]);
+        let live = queue_link_reports_and_drop_one(&controller).await;
+
+        let client = ClientConfig::with_endpoint("http://127.0.0.1:1");
+        let (tx, mut rx) = mpsc::channel(8);
+        controller
+            .inner
+            .tx_channels
+            .write()
+            .insert(client.endpoint.clone(), tx);
+        controller.flush_pending_notifications(std::slice::from_ref(&client));
+
+        let sent = rx.try_recv().unwrap().unwrap();
+        assert_eq!(
+            connections_received(&sent),
+            vec![("link-live".to_string(), live)]
+        );
+        assert!(rx.try_recv().is_err(), "the stale report must be dropped");
+        assert!(controller.inner.pending_notifications.lock().is_empty());
+    }
+
+    /// A report whose connection slot now holds a connection of another link
+    /// is stale too.
+    #[tokio::test]
+    async fn test_report_of_a_reused_connection_slot_is_not_sent() {
+        let controller = make_controller(vec![]);
+        let (tx, _rx) = mpsc::channel(16);
+        let other = slim_datapath::connection::Connection::new(
+            ConnType::Remote,
+            slim_datapath::connection::Channel::Server(tx),
+        )
+        .with_negotiation("link-other", "1.0.0");
+        let gone = add_incoming_link_connection(&controller, "link-gone");
+        controller
+            .handle_data_plane_event(
+                DataPlaneEvent::LinkNegotiated {
+                    conn_index: gone,
+                    link_id: "link-gone".to_string(),
+                    link_epoch: 0,
+                },
+                &[],
+            )
+            .await;
+        let table = controller.inner.message_processor.connection_table();
+        assert!(table.remove(gone));
+        table.insert_at(other, gone);
+
+        let (tx, mut rx) = mpsc::channel(8);
+        controller
+            .send_queued_notifications(&tx, "http://127.0.0.1:1")
+            .await;
+        assert!(rx.try_recv().is_err());
     }
 
     /// A subscription of a local application reaches the controller through
@@ -5327,11 +5550,15 @@ mod tests {
 
     impl RemoteNode {
         async fn start(addr: &str) -> Self {
+            Self::start_with(addr, Arc::new(MessageProcessor::new())).await
+        }
+
+        /// Serve `processor` on `addr`.
+        async fn start_with(addr: &str, processor: Arc<MessageProcessor>) -> Self {
             use slim_datapath::api::DataPlaneServiceServer;
 
             let config = ServerConfig::with_endpoint(addr)
                 .with_tls_settings(slim_config::tls::server::TlsServerConfig::insecure());
-            let processor = Arc::new(MessageProcessor::new());
             let server = config
                 .to_server_future(&[DataPlaneServiceServer::from_arc(processor.clone())])
                 .await
@@ -5536,6 +5763,89 @@ mod tests {
 
         drop(cp);
         remote.stop().await;
+    }
+
+    /// The `(link_id, link_epoch)` of the incoming links `controller` reported
+    /// (queued, as it has no control plane client).
+    fn reported_link_epochs(controller: &ControllerService) -> Vec<(String, u64)> {
+        controller
+            .inner
+            .pending_notifications
+            .lock()
+            .iter()
+            .filter_map(|msg| match &msg.payload {
+                Some(Payload::ConfigCommand(c)) => Some(c.connections_received.clone()),
+                _ => None,
+            })
+            .flatten()
+            .map(|e| (e.link_id.unwrap_or_default(), e.link_epoch))
+            .collect()
+    }
+
+    /// End to end on the data plane and the controllers: the source node sets
+    /// an epoch on the negotiation of a link, the gateway's controller reports
+    /// it to the control plane, and a restore of the link after it dropped
+    /// carries a newer one, so the control plane can order the reports.
+    #[tokio::test]
+    async fn restored_link_is_reported_by_the_gateway_with_a_newer_epoch() {
+        let addr = unused_local_addr();
+        let gateway_cp = running_control_plane().await;
+        let gateway = gateway_cp.controller.clone();
+        let gateway_mp = gateway.inner.message_processor.clone();
+        let server = RemoteNode::start_with(&addr, Arc::new(gateway_mp.clone())).await;
+
+        let cp = running_control_plane().await;
+        let controller = cp.controller.clone();
+        let mp = controller.inner.message_processor.clone();
+        let link_id = "epoch-link";
+
+        let first_conn = apply_link_with_route(&controller, link_id, &addr).await;
+        let first_epoch = mp
+            .connection_table()
+            .get(first_conn)
+            .map(|c| c.link_epoch())
+            .unwrap();
+        assert_ne!(first_epoch, 0, "the source sets an epoch");
+        wait_until(5, "gateway reports the link", || {
+            reported_link_epochs(&gateway).len() == 1
+        })
+        .await;
+        assert_eq!(
+            reported_link_epochs(&gateway),
+            vec![(link_id.to_string(), first_epoch)]
+        );
+
+        // The gateway drops its side of the link (removing it from its table
+        // closes the stream toward the source): the link drops on the source,
+        // which restores it on its own.
+        let gateway_conn = link_conn(&gateway_mp, link_id).expect("gateway side of the link");
+        assert!(gateway_mp.connection_table().remove(gateway_conn));
+        wait_until(10, "gateway reports the restored link", || {
+            reported_link_epochs(&gateway).len() == 2
+        })
+        .await;
+        wait_until(5, "link restored", || {
+            link_conn(&mp, link_id).is_some_and(|c| {
+                mp.connection_table()
+                    .get(c)
+                    .is_some_and(|conn| conn.link_epoch() != first_epoch)
+            })
+        })
+        .await;
+        let restored_epoch = mp
+            .connection_table()
+            .get(link_conn(&mp, link_id).unwrap())
+            .map(|c| c.link_epoch())
+            .unwrap();
+        assert!(restored_epoch > first_epoch);
+        assert_eq!(
+            reported_link_epochs(&gateway)[1],
+            (link_id.to_string(), restored_epoch)
+        );
+
+        drop(cp);
+        server.stop().await;
+        drop(gateway_cp);
     }
 
     /// Stop the remote node so the link drops and a restore is scheduled,

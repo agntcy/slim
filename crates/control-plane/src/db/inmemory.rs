@@ -11,7 +11,7 @@ use async_trait::async_trait;
 
 use super::model::{
     ALL_NODES_ID, Link, LinkStatus, Node, Route, RouteName, RouteStatus, TopologySegment,
-    TopologySegmentLink, has_connection_details_changed,
+    TopologySegmentLink, has_connection_details_changed, link_epoch_to_db,
 };
 use super::{DataAccess, SharedDb};
 use crate::error::{Error, Result};
@@ -572,6 +572,8 @@ impl DataAccess for InMemoryDb {
         }
         // The key fields (link_id, source, dest, endpoint) are immutable in an
         // update — only status/deleted/etc. change — so no index update needed.
+        // The epoch is kept, as in SQLite (see DataAccess::update_link).
+        link.link_epoch = store.primary[&key].link_epoch;
         link.last_updated = SystemTime::now();
         store.primary.insert(key, link);
         Ok(())
@@ -588,6 +590,21 @@ impl DataAccess for InMemoryDb {
             })?;
         store.index_remove(&removed);
         Ok(())
+    }
+
+    async fn delete_link_if_deleted(&self, link: &Link) -> Result<bool> {
+        let mut store = self.links.write();
+        let key = link.storage_key();
+        if !store
+            .primary
+            .get(&key)
+            .is_some_and(|stored| stored.status == LinkStatus::Deleted)
+        {
+            return Ok(false);
+        }
+        let removed = store.primary.remove(&key).unwrap();
+        store.index_remove(&removed);
+        Ok(true)
     }
 
     async fn get_link(
@@ -780,6 +797,7 @@ impl DataAccess for InMemoryDb {
         link_id: &str,
         dest_domain: &str,
         claimant_node_id: &str,
+        link_epoch: u64,
     ) -> Result<Option<Link>> {
         let mut store = self.links.write();
 
@@ -822,6 +840,7 @@ impl DataAccess for InMemoryDb {
         // Update the link.
         link.dest_node_id = claimant_node_id.to_string();
         link.status = LinkStatus::Applied;
+        link.link_epoch = link_epoch_to_db(link_epoch);
         link.last_updated = SystemTime::now();
 
         // Re-insert with new storage key.
@@ -844,6 +863,93 @@ impl DataAccess for InMemoryDb {
         store.primary.insert(new_key, link.clone());
 
         Ok(Some(link))
+    }
+
+    async fn reclaim_link(
+        &self,
+        link_id: &str,
+        dest_domain: &str,
+        claimant_node_id: &str,
+        link_epoch: u64,
+    ) -> Result<Option<Link>> {
+        let mut store = self.links.write();
+        let link_epoch = link_epoch_to_db(link_epoch);
+
+        // Find a link claimed by another node of the same destination domain
+        // by a report that is not newer than this one.
+        let old_key = store.by_link_id.get(link_id).and_then(|keys| {
+            keys.iter()
+                .filter_map(|key| store.primary.get(key).map(|link| (key, link)))
+                .filter(|(_, link)| {
+                    !link.dest_node_id.is_empty()
+                        && link.dest_node_id != claimant_node_id
+                        && link.dest_domain == dest_domain
+                        && link.status != LinkStatus::Deleted
+                        && (link_epoch == 0 || link.link_epoch <= link_epoch)
+                })
+                .max_by_key(|(_, link)| link.last_updated)
+                .map(|(key, _)| key.clone())
+        });
+        let Some(old_key) = old_key else {
+            return Ok(None);
+        };
+
+        let mut link = store.primary[&old_key].clone();
+        link.dest_node_id = claimant_node_id.to_string();
+        link.status = LinkStatus::Applied;
+        link.status_msg = String::new();
+        link.link_epoch = link.link_epoch.max(link_epoch);
+        link.last_updated = SystemTime::now();
+
+        // A soft-deleted record from an earlier claim by this node may hold the
+        // new key; the moved link replaces it. A live one is a conflict, as the
+        // primary key is in SQLite: leave the store unchanged.
+        let new_key = link.storage_key();
+        match store.primary.get(&new_key) {
+            Some(existing) if existing.status != LinkStatus::Deleted => {
+                return Err(Error::DbError {
+                    context: "reclaim_link",
+                    msg: format!("a live link record already has the key {new_key}"),
+                });
+            }
+            Some(_) => {
+                let stale = store.primary.remove(&new_key).unwrap();
+                store.index_remove(&stale);
+            }
+            None => {}
+        }
+
+        let previous = store.primary.remove(&old_key).unwrap();
+        store.index_remove(&previous);
+        store.index_add(&link);
+        store.primary.insert(new_key, link);
+
+        Ok(Some(previous))
+    }
+
+    async fn raise_link_epoch(
+        &self,
+        link_id: &str,
+        dest_node_id: &str,
+        link_epoch: u64,
+    ) -> Result<()> {
+        let link_epoch = link_epoch_to_db(link_epoch);
+        let mut store = self.links.write();
+        let keys: Vec<String> = store
+            .by_link_id
+            .get(link_id)
+            .map(|keys| keys.iter().cloned().collect())
+            .unwrap_or_default();
+        for key in keys {
+            if let Some(link) = store.primary.get_mut(&key)
+                && link.dest_node_id == dest_node_id
+                && link.status != LinkStatus::Deleted
+                && link.link_epoch < link_epoch
+            {
+                link.link_epoch = link_epoch;
+            }
+        }
+        Ok(())
     }
 
     // ── Topology (API-managed mode) ───────────────────────────────────────
@@ -1027,6 +1133,7 @@ mod tests {
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         }
     }
 
@@ -1583,5 +1690,265 @@ mod tests {
         // Topology config preserved
         assert_eq!(db.list_topology_segments().await.unwrap().len(), 1);
         assert_eq!(db.get_links_for_segment(&seg.id).await.unwrap().len(), 1);
+    }
+
+    // ── link_epoch ─────────────────────────────────────────────────────────
+
+    /// The holder and the stored epoch of the only link.
+    async fn link_holder(db: &InMemoryDb) -> (String, i64) {
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        (links[0].dest_node_id.clone(), links[0].link_epoch)
+    }
+
+    #[tokio::test]
+    async fn link_epoch_orders_the_claims() {
+        let db = db();
+        db.add_link(claimed_link("", LinkStatus::Pending))
+            .await
+            .unwrap();
+
+        // The claim stores the epoch of its report.
+        let claimed = db
+            .claim_link("link-ab", "domain-b", "node-b1", 100)
+            .await
+            .unwrap()
+            .expect("link should be claimed");
+        assert_eq!(claimed.link_epoch, 100);
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 100));
+
+        // An older report does not move the link.
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2", 99)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 100));
+
+        // An equal or newer one does, and the stored epoch follows it.
+        db.reclaim_link("link-ab", "domain-b", "node-b2", 100)
+            .await
+            .unwrap()
+            .expect("an equal epoch re-claims");
+        assert_eq!(link_holder(&db).await, ("node-b2".to_string(), 100));
+        db.reclaim_link("link-ab", "domain-b", "node-b1", 200)
+            .await
+            .unwrap()
+            .expect("a newer epoch re-claims");
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 200));
+
+        // A report without an epoch re-claims as before and keeps the epoch.
+        db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
+            .await
+            .unwrap()
+            .expect("a report without epoch re-claims");
+        assert_eq!(link_holder(&db).await, ("node-b2".to_string(), 200));
+    }
+
+    #[tokio::test]
+    async fn raise_link_epoch_only_raises_the_epoch_of_the_holder() {
+        let db = db();
+        db.add_link(claimed_link("", LinkStatus::Pending))
+            .await
+            .unwrap();
+        db.claim_link("link-ab", "domain-b", "node-b1", 200)
+            .await
+            .unwrap()
+            .unwrap();
+
+        db.raise_link_epoch("link-ab", "node-b2", 500)
+            .await
+            .unwrap();
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 200));
+        db.raise_link_epoch("link-ab", "node-b1", 150)
+            .await
+            .unwrap();
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 200));
+        db.raise_link_epoch("link-ab", "node-b1", 300)
+            .await
+            .unwrap();
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 300));
+
+        // An update from a snapshot keeps the stored epoch.
+        let mut snapshot = db.list_all_links().await.unwrap().remove(0);
+        snapshot.link_epoch = 0;
+        snapshot.status = LinkStatus::Failed;
+        db.update_link(snapshot).await.unwrap();
+        let link = db.list_all_links().await.unwrap().remove(0);
+        assert_eq!(link.status, LinkStatus::Failed);
+        assert_eq!(link.link_epoch, 300);
+    }
+
+    // ── reclaim_link ───────────────────────────────────────────────────────
+
+    fn claimed_link(dest: &str, status: LinkStatus) -> Link {
+        let mut link = make_link("node-a", dest, "gateway-b:8080", "link-ab");
+        link.dest_domain = "domain-b".to_string();
+        link.status = status;
+        link
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_moves_the_claim() {
+        let db = db();
+        db.add_link(claimed_link("node-b1", LinkStatus::Failed))
+            .await
+            .unwrap();
+
+        let previous = db
+            .reclaim_link("link-ab", "domain-b", "node-b2", 0)
+            .await
+            .unwrap()
+            .expect("link should be re-claimed");
+        assert_eq!(previous.dest_node_id, "node-b1");
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].dest_endpoint, "gateway-b:8080");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert!(db.get_links_for_node("node-b1").await.unwrap().is_empty());
+        assert_eq!(db.get_links_for_node("node-b2").await.unwrap().len(), 1);
+        assert!(
+            db.get_link("link-ab", "node-a", "node-b2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_requires_a_claim_by_another_node_of_the_domain() {
+        let db = db();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        // Another domain, the current destination, an unknown link.
+        assert!(
+            db.reclaim_link("link-ab", "domain-c", "node-c", 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b1", 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.reclaim_link("link-xx", "domain-b", "node-b2", 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b1");
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_ignores_unclaimed_and_deleted_links() {
+        let db = db();
+        db.add_link(claimed_link("", LinkStatus::Pending))
+            .await
+            .unwrap();
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let db = InMemoryDb::new();
+        db.add_link(claimed_link("node-b1", LinkStatus::Deleted))
+            .await
+            .unwrap();
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_replaces_a_deleted_record_of_the_claimant() {
+        let db = db();
+        db.add_link(claimed_link("node-b2", LinkStatus::Deleted))
+            .await
+            .unwrap();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
+            .await
+            .unwrap()
+            .expect("link should be re-claimed");
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+    }
+
+    #[tokio::test]
+    async fn reclaim_link_does_not_replace_a_live_record_of_the_claimant() {
+        let db = db();
+        let mut live = claimed_link("node-b2", LinkStatus::Pending);
+        live.last_updated = SystemTime::UNIX_EPOCH;
+        db.add_link(live).await.unwrap();
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+
+        // node-b1's record is the one the re-claim would move; node-b2's live
+        // record holds its new key.
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
+                .await
+                .is_err()
+        );
+
+        let mut links = db.list_all_links().await.unwrap();
+        links.sort_by(|a, b| a.dest_node_id.cmp(&b.dest_node_id));
+        assert_eq!(links.len(), 2, "the store must be unchanged");
+        assert_eq!(links[0].dest_node_id, "node-b1");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+        assert_eq!(links[1].dest_node_id, "node-b2");
+        assert_eq!(links[1].status, LinkStatus::Pending);
+        assert_eq!(db.get_links_for_node("node-b1").await.unwrap().len(), 1);
+    }
+
+    // ── delete_link_if_deleted ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn delete_link_if_deleted_removes_only_a_deleted_record() {
+        let db = db();
+        let deleted = claimed_link("node-b1", LinkStatus::Deleted);
+        db.add_link(deleted.clone()).await.unwrap();
+        assert!(db.delete_link_if_deleted(&deleted).await.unwrap());
+        assert!(db.list_all_links().await.unwrap().is_empty());
+        assert!(db.get_links_for_node("node-b1").await.unwrap().is_empty());
+        // Nothing left under the key.
+        assert!(!db.delete_link_if_deleted(&deleted).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn delete_link_if_deleted_keeps_a_live_record() {
+        let db = db();
+        // A snapshot of the soft-deleted record, whose key now holds a live
+        // record (e.g. re-claimed by node-b1 meanwhile).
+        let snapshot = claimed_link("node-b1", LinkStatus::Deleted);
+        db.add_link(claimed_link("node-b1", LinkStatus::Applied))
+            .await
+            .unwrap();
+        assert!(!db.delete_link_if_deleted(&snapshot).await.unwrap());
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].status, LinkStatus::Applied);
     }
 }

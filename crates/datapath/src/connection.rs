@@ -54,6 +54,11 @@ pub struct Connection {
 
     /// Remote node identifier, set during link negotiation.
     peer_node_id: Option<String>,
+
+    /// Epoch of the link connection, set during link negotiation: generated
+    /// locally on the connecting side, taken from the peer's request on the
+    /// accepting side. 0 = unknown.
+    link_epoch: u64,
 }
 
 impl std::fmt::Debug for Connection {
@@ -65,6 +70,7 @@ impl std::fmt::Debug for Connection {
             .field("config_data", &self.config_data)
             .field("connection_type", &self.connection_type)
             .field("link_id", &self.link_id)
+            .field("link_epoch", &self.link_epoch)
             .field("remote_slim_version", &self.remote_slim_version)
             .field("header_hmac", &self.header_hmac.is_some())
             .finish_non_exhaustive()
@@ -87,6 +93,7 @@ impl Connection {
             header_hmac: None,
             require_header_mac: false,
             peer_node_id: None,
+            link_epoch: 0,
         }
     }
 
@@ -213,6 +220,16 @@ impl Connection {
     /// Get the shared link identifier for this connection.
     pub fn link_id(&self) -> Option<String> {
         self.link_id.clone()
+    }
+
+    /// Get the epoch of the link connection (0 if unknown).
+    pub fn link_epoch(&self) -> u64 {
+        self.link_epoch
+    }
+
+    /// Set the epoch of the link connection.
+    pub(crate) fn set_link_epoch(&mut self, link_epoch: u64) {
+        self.link_epoch = link_epoch;
     }
 
     /// Get the SLIM version of the remote peer.

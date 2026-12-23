@@ -615,6 +615,80 @@ mod tests {
         server_processor.shutdown().await.ok();
     }
 
+    /// The epoch the connecting side sets on the link negotiation reaches the
+    /// accepting side's controller, and a re-created connection of the same
+    /// link carries a larger one.
+    #[tokio::test]
+    async fn test_link_epoch_is_sent_to_controller_and_increases_on_reconnect() {
+        use slim_config::conn_type::ConnType;
+        use slim_datapath::controller_events::DataPlaneEvent;
+
+        let port = reserve_local_port();
+        let mut server_conf = ServerConfig::with_endpoint(&format!("127.0.0.1:{port}"));
+        server_conf.tls_setting.insecure = true;
+
+        let server_processor = MessageProcessor::new();
+        let mut server_events = server_processor
+            .register_controller_events()
+            .expect("controller events already registered");
+        let server_token = server_processor
+            .run_server(&server_conf)
+            .await
+            .expect("error starting server");
+        wait_for_server_ready(&format!("127.0.0.1:{port}"), 40).await;
+
+        let client_processor = MessageProcessor::new();
+        let mut client_config = ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}"));
+        client_config.tls_setting.insecure = true;
+        client_config.connection_type = ConnType::Remote;
+        let link_id = client_config.link_id.clone();
+
+        let mut epochs = Vec::new();
+        for _ in 0..2 {
+            let (_, conn_index) = client_processor
+                .connect(
+                    client_config.clone(),
+                    None,
+                    Some(SocketAddr::from(([127, 0, 0, 1], port))),
+                )
+                .await
+                .expect("error creating channel");
+            let sent = client_processor
+                .connection_table()
+                .get(conn_index)
+                .map(|c| c.link_epoch())
+                .expect("negotiated connection");
+            assert_ne!(sent, 0, "the connecting side sets an epoch");
+
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(5), server_events.recv())
+                    .await
+                    .expect("timeout waiting for controller event")
+                    .expect("controller events channel closed");
+            match event {
+                DataPlaneEvent::LinkNegotiated {
+                    link_id: received,
+                    link_epoch,
+                    ..
+                } => {
+                    assert_eq!(received, link_id);
+                    assert_eq!(link_epoch, sent);
+                }
+                other => panic!("unexpected event {other:?}"),
+            }
+            epochs.push(sent);
+            client_processor.disconnect(conn_index).expect("disconnect");
+        }
+        assert!(
+            epochs[1] > epochs[0],
+            "a re-created connection carries a larger epoch: {epochs:?}"
+        );
+
+        server_token.cancel();
+        client_processor.shutdown().await.ok();
+        server_processor.shutdown().await.ok();
+    }
+
     /// A data plane server on 127.0.0.1:`port`, served by its own processor.
     async fn start_dataplane_server(
         port: u16,

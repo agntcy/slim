@@ -77,8 +77,25 @@ pub trait DataAccess: Send + Sync {
     /// implementation is not permitted — it would silently diverge across
     /// backends and make idempotency impossible for callers.
     async fn add_link(&self, link: Link) -> Result<Link>;
+    /// Update the record stored under `link`'s key. The stored `link_epoch` is
+    /// kept: it only changes through [`claim_link`](Self::claim_link),
+    /// [`reclaim_link`](Self::reclaim_link) and
+    /// [`raise_link_epoch`](Self::raise_link_epoch), so that an update from an
+    /// older snapshot of the link cannot lower it.
     async fn update_link(&self, link: Link) -> Result<()>;
     async fn delete_link(&self, link: &Link) -> Result<()>;
+    /// Atomically hard-delete the record stored under `link`'s key, only if
+    /// that record is soft-deleted (`status == Deleted`).
+    ///
+    /// For callers that act on a snapshot of a soft-deleted link: the key may
+    /// hold a live record by now (for example one re-claimed with
+    /// [`reclaim_link`](Self::reclaim_link)), which an unconditional
+    /// [`delete_link`](Self::delete_link) would remove. The status of `link`
+    /// itself is not looked at.
+    ///
+    /// Returns `Ok(true)` if a record was deleted, `Ok(false)` if the key holds
+    /// no record or a record that is not `Deleted`.
+    async fn delete_link_if_deleted(&self, link: &Link) -> Result<bool>;
     async fn get_link(
         &self,
         link_id: &str,
@@ -125,7 +142,8 @@ pub trait DataAccess: Send + Sync {
     ///
     /// Succeeds only if the link exists with `dest_node_id == ""` and
     /// `dest_domain == dest_domain`. On success, sets `dest_node_id` to
-    /// `claimant_node_id` and `status` to `Applied`.
+    /// `claimant_node_id`, `status` to `Applied` and `link_epoch` to the epoch
+    /// of the claiming report (`link_epoch`, 0 = unknown).
     ///
     /// Returns `Ok(Some(link))` if claimed, `Ok(None)` if already claimed or
     /// not found.
@@ -134,7 +152,49 @@ pub trait DataAccess: Send + Sync {
         link_id: &str,
         dest_domain: &str,
         claimant_node_id: &str,
+        link_epoch: u64,
     ) -> Result<Option<Link>>;
+
+    /// Atomically move a link claimed by another node to `claimant_node_id`.
+    ///
+    /// Used when a link is reported by a different node of its destination
+    /// domain, for example after the source re-established the connection and
+    /// it landed on another replica. Succeeds only if a non-deleted link with
+    /// `link_id` exists with `dest_domain == dest_domain` and a `dest_node_id`
+    /// that is neither empty (use [`claim_link`](Self::claim_link)) nor
+    /// `claimant_node_id`, and the report is not older than the one that
+    /// claimed it: `link_epoch` (the epoch of the report, 0 = unknown) is 0,
+    /// or the stored `link_epoch` is 0 or not greater than `link_epoch`. On
+    /// success, sets `dest_node_id` to `claimant_node_id`, `status` to
+    /// `Applied`, `link_epoch` to the greater of the stored one and
+    /// `link_epoch`, clears `status_msg` and re-indexes the record under its
+    /// new key. `dest_endpoint` is kept, as in `claim_link`: it is the address
+    /// the source dials, not the replica.
+    ///
+    /// A soft-deleted record already stored under the new key (from an earlier
+    /// claim by `claimant_node_id`) is replaced. A record under the new key that
+    /// is not soft-deleted makes the call fail and leaves the store unchanged.
+    ///
+    /// Returns `Ok(Some(link))` with the link as it was **before** the move
+    /// (so the caller knows the previous `dest_node_id`), or `Ok(None)` if no
+    /// link matched (including a link held by a report with a newer epoch).
+    async fn reclaim_link(
+        &self,
+        link_id: &str,
+        dest_domain: &str,
+        claimant_node_id: &str,
+        link_epoch: u64,
+    ) -> Result<Option<Link>>;
+
+    /// Atomically raise the stored `link_epoch` of the non-deleted records of
+    /// `link_id` claimed by `dest_node_id` to `link_epoch`, if it is greater.
+    /// Used when the node that holds a link reports a newer connection of it.
+    async fn raise_link_epoch(
+        &self,
+        link_id: &str,
+        dest_node_id: &str,
+        link_epoch: u64,
+    ) -> Result<()>;
 
     // ── Topology (API-managed mode) ───────────────────────────────────────
 

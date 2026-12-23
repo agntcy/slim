@@ -111,6 +111,9 @@ message ConnectionEntry {
   ConnectionDirection direction = 5;
   // Remote peer's node identifier (set after link negotiation).
   optional string peer_node_id = 6;
+  // Epoch the connecting node set on the link negotiation of this connection
+  // (see LinkNegotiationPayload.link_epoch). 0 = unknown.
+  uint64 link_epoch = 7;
 }
 
 message ConnectionListRequest {}

@@ -786,6 +786,7 @@ mod tests {
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         };
         let link_hub_b = crate::db::Link {
             link_id: "link-hub-b".to_string(),
@@ -799,6 +800,7 @@ mod tests {
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         };
         db.add_link(link_hub_a).await.unwrap();
         db.add_link(link_hub_b).await.unwrap();
@@ -892,6 +894,7 @@ mod tests {
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         };
         db.add_link(link_a_hub.clone()).await.unwrap();
 
@@ -908,6 +911,7 @@ mod tests {
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         };
         db.add_link(link_hub_b).await.unwrap();
 
@@ -1108,6 +1112,7 @@ not-a-segment-list: true
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         };
         db.add_link(link).await.unwrap();
 
@@ -1166,6 +1171,7 @@ not-a-segment-list: true
                 status_msg: String::new(),
                 created_at: SystemTime::now(),
                 last_updated: SystemTime::now(),
+                link_epoch: 0,
             };
             db.add_link(link).await.unwrap();
         }
@@ -1236,6 +1242,7 @@ not-a-segment-list: true
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         };
         let link_bc = crate::db::Link {
             link_id: "link-bc".to_string(),
@@ -1249,6 +1256,7 @@ not-a-segment-list: true
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         };
         db.add_link(link_ab).await.unwrap();
         db.add_link(link_bc).await.unwrap();
@@ -1294,6 +1302,7 @@ not-a-segment-list: true
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         }
     }
 
