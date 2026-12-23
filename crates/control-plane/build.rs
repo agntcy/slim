@@ -66,15 +66,23 @@ fn generate_schema(manifest_dir: &str) {
     let db_path = format!("{out_dir}/schema_gen.db");
     let _ = std::fs::remove_file(&db_path);
 
-    let up_sql = std::fs::read_to_string(format!(
-        "{manifest_dir}/src/db/sqlite/migrations/00000000000000_initial/up.sql"
-    ))
-    .expect("failed to read up.sql");
+    // Apply every migration in order, as diesel does at run time.
+    let migrations_dir = format!("{manifest_dir}/src/db/sqlite/migrations");
+    let mut migrations: Vec<std::path::PathBuf> = std::fs::read_dir(&migrations_dir)
+        .expect("failed to read the migrations directory")
+        .map(|e| e.expect("failed to read a migrations entry").path())
+        .filter(|p| p.join("up.sql").is_file())
+        .collect();
+    migrations.sort();
 
     let mut conn =
         SqliteConnection::establish(&db_path).expect("failed to open schema generation db");
-    conn.batch_execute(&up_sql)
-        .expect("failed to apply schema DDL");
+    for migration in &migrations {
+        let up_sql = std::fs::read_to_string(migration.join("up.sql"))
+            .unwrap_or_else(|e| panic!("failed to read {}/up.sql: {e}", migration.display()));
+        conn.batch_execute(&up_sql)
+            .unwrap_or_else(|e| panic!("failed to apply {}/up.sql: {e}", migration.display()));
+    }
 
     let tables: Vec<TableName> = diesel::sql_query(
         "SELECT name FROM sqlite_master \

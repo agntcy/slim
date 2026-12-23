@@ -152,6 +152,10 @@ pub struct ConnectionEntry {
     /// Remote peer's node identifier (set after link negotiation).
     #[prost(string, optional, tag = "6")]
     pub peer_node_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// Epoch the connecting node set on the link negotiation of this connection
+    /// (see LinkNegotiationPayload.link_epoch). 0 = unknown.
+    #[prost(uint64, tag = "7")]
+    pub link_epoch: u64,
 }
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

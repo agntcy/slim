@@ -72,8 +72,14 @@ pub enum DataPlaneEvent {
     },
 
     /// Link negotiation completed for the incoming Remote connection
-    /// `conn_index`.
-    LinkNegotiated { conn_index: u64, link_id: String },
+    /// `conn_index`. `link_epoch` is the epoch the connecting node set on the
+    /// negotiation (it increases every time that node re-creates a connection
+    /// for the link); 0 if the peer did not send one.
+    LinkNegotiated {
+        conn_index: u64,
+        link_id: String,
+        link_epoch: u64,
+    },
 
     /// The outgoing Remote connection `conn_index`, created for the link
     /// `link_id`, was removed together with its routes because its stream

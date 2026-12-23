@@ -11,7 +11,7 @@ use async_trait::async_trait;
 
 use super::model::{
     ALL_NODES_ID, Link, LinkStatus, Node, Route, RouteName, RouteStatus, TopologySegment,
-    TopologySegmentLink, has_connection_details_changed,
+    TopologySegmentLink, has_connection_details_changed, link_epoch_to_db,
 };
 use super::{DataAccess, SharedDb};
 use crate::error::{Error, Result};
@@ -572,6 +572,8 @@ impl DataAccess for InMemoryDb {
         }
         // The key fields (link_id, source, dest, endpoint) are immutable in an
         // update — only status/deleted/etc. change — so no index update needed.
+        // The epoch is kept, as in SQLite (see DataAccess::update_link).
+        link.link_epoch = store.primary[&key].link_epoch;
         link.last_updated = SystemTime::now();
         store.primary.insert(key, link);
         Ok(())
@@ -795,6 +797,7 @@ impl DataAccess for InMemoryDb {
         link_id: &str,
         dest_domain: &str,
         claimant_node_id: &str,
+        link_epoch: u64,
     ) -> Result<Option<Link>> {
         let mut store = self.links.write();
 
@@ -837,6 +840,7 @@ impl DataAccess for InMemoryDb {
         // Update the link.
         link.dest_node_id = claimant_node_id.to_string();
         link.status = LinkStatus::Applied;
+        link.link_epoch = link_epoch_to_db(link_epoch);
         link.last_updated = SystemTime::now();
 
         // Re-insert with new storage key.
@@ -866,10 +870,13 @@ impl DataAccess for InMemoryDb {
         link_id: &str,
         dest_domain: &str,
         claimant_node_id: &str,
+        link_epoch: u64,
     ) -> Result<Option<Link>> {
         let mut store = self.links.write();
+        let link_epoch = link_epoch_to_db(link_epoch);
 
-        // Find a link claimed by another node of the same destination domain.
+        // Find a link claimed by another node of the same destination domain
+        // by a report that is not newer than this one.
         let old_key = store.by_link_id.get(link_id).and_then(|keys| {
             keys.iter()
                 .filter_map(|key| store.primary.get(key).map(|link| (key, link)))
@@ -878,6 +885,7 @@ impl DataAccess for InMemoryDb {
                         && link.dest_node_id != claimant_node_id
                         && link.dest_domain == dest_domain
                         && link.status != LinkStatus::Deleted
+                        && (link_epoch == 0 || link.link_epoch <= link_epoch)
                 })
                 .max_by_key(|(_, link)| link.last_updated)
                 .map(|(key, _)| key.clone())
@@ -890,6 +898,7 @@ impl DataAccess for InMemoryDb {
         link.dest_node_id = claimant_node_id.to_string();
         link.status = LinkStatus::Applied;
         link.status_msg = String::new();
+        link.link_epoch = link.link_epoch.max(link_epoch);
         link.last_updated = SystemTime::now();
 
         // A soft-deleted record from an earlier claim by this node may hold the
@@ -916,6 +925,31 @@ impl DataAccess for InMemoryDb {
         store.primary.insert(new_key, link);
 
         Ok(Some(previous))
+    }
+
+    async fn raise_link_epoch(
+        &self,
+        link_id: &str,
+        dest_node_id: &str,
+        link_epoch: u64,
+    ) -> Result<()> {
+        let link_epoch = link_epoch_to_db(link_epoch);
+        let mut store = self.links.write();
+        let keys: Vec<String> = store
+            .by_link_id
+            .get(link_id)
+            .map(|keys| keys.iter().cloned().collect())
+            .unwrap_or_default();
+        for key in keys {
+            if let Some(link) = store.primary.get_mut(&key)
+                && link.dest_node_id == dest_node_id
+                && link.status != LinkStatus::Deleted
+                && link.link_epoch < link_epoch
+            {
+                link.link_epoch = link_epoch;
+            }
+        }
+        Ok(())
     }
 
     // ── Topology (API-managed mode) ───────────────────────────────────────
@@ -1099,6 +1133,7 @@ mod tests {
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         }
     }
 
@@ -1657,6 +1692,94 @@ mod tests {
         assert_eq!(db.get_links_for_segment(&seg.id).await.unwrap().len(), 1);
     }
 
+    // ── link_epoch ─────────────────────────────────────────────────────────
+
+    /// The holder and the stored epoch of the only link.
+    async fn link_holder(db: &InMemoryDb) -> (String, i64) {
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        (links[0].dest_node_id.clone(), links[0].link_epoch)
+    }
+
+    #[tokio::test]
+    async fn link_epoch_orders_the_claims() {
+        let db = db();
+        db.add_link(claimed_link("", LinkStatus::Pending))
+            .await
+            .unwrap();
+
+        // The claim stores the epoch of its report.
+        let claimed = db
+            .claim_link("link-ab", "domain-b", "node-b1", 100)
+            .await
+            .unwrap()
+            .expect("link should be claimed");
+        assert_eq!(claimed.link_epoch, 100);
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 100));
+
+        // An older report does not move the link.
+        assert!(
+            db.reclaim_link("link-ab", "domain-b", "node-b2", 99)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 100));
+
+        // An equal or newer one does, and the stored epoch follows it.
+        db.reclaim_link("link-ab", "domain-b", "node-b2", 100)
+            .await
+            .unwrap()
+            .expect("an equal epoch re-claims");
+        assert_eq!(link_holder(&db).await, ("node-b2".to_string(), 100));
+        db.reclaim_link("link-ab", "domain-b", "node-b1", 200)
+            .await
+            .unwrap()
+            .expect("a newer epoch re-claims");
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 200));
+
+        // A report without an epoch re-claims as before and keeps the epoch.
+        db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
+            .await
+            .unwrap()
+            .expect("a report without epoch re-claims");
+        assert_eq!(link_holder(&db).await, ("node-b2".to_string(), 200));
+    }
+
+    #[tokio::test]
+    async fn raise_link_epoch_only_raises_the_epoch_of_the_holder() {
+        let db = db();
+        db.add_link(claimed_link("", LinkStatus::Pending))
+            .await
+            .unwrap();
+        db.claim_link("link-ab", "domain-b", "node-b1", 200)
+            .await
+            .unwrap()
+            .unwrap();
+
+        db.raise_link_epoch("link-ab", "node-b2", 500)
+            .await
+            .unwrap();
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 200));
+        db.raise_link_epoch("link-ab", "node-b1", 150)
+            .await
+            .unwrap();
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 200));
+        db.raise_link_epoch("link-ab", "node-b1", 300)
+            .await
+            .unwrap();
+        assert_eq!(link_holder(&db).await, ("node-b1".to_string(), 300));
+
+        // An update from a snapshot keeps the stored epoch.
+        let mut snapshot = db.list_all_links().await.unwrap().remove(0);
+        snapshot.link_epoch = 0;
+        snapshot.status = LinkStatus::Failed;
+        db.update_link(snapshot).await.unwrap();
+        let link = db.list_all_links().await.unwrap().remove(0);
+        assert_eq!(link.status, LinkStatus::Failed);
+        assert_eq!(link.link_epoch, 300);
+    }
+
     // ── reclaim_link ───────────────────────────────────────────────────────
 
     fn claimed_link(dest: &str, status: LinkStatus) -> Link {
@@ -1674,7 +1797,7 @@ mod tests {
             .unwrap();
 
         let previous = db
-            .reclaim_link("link-ab", "domain-b", "node-b2")
+            .reclaim_link("link-ab", "domain-b", "node-b2", 0)
             .await
             .unwrap()
             .expect("link should be re-claimed");
@@ -1704,19 +1827,19 @@ mod tests {
 
         // Another domain, the current destination, an unknown link.
         assert!(
-            db.reclaim_link("link-ab", "domain-c", "node-c")
+            db.reclaim_link("link-ab", "domain-c", "node-c", 0)
                 .await
                 .unwrap()
                 .is_none()
         );
         assert!(
-            db.reclaim_link("link-ab", "domain-b", "node-b1")
+            db.reclaim_link("link-ab", "domain-b", "node-b1", 0)
                 .await
                 .unwrap()
                 .is_none()
         );
         assert!(
-            db.reclaim_link("link-xx", "domain-b", "node-b2")
+            db.reclaim_link("link-xx", "domain-b", "node-b2", 0)
                 .await
                 .unwrap()
                 .is_none()
@@ -1733,7 +1856,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            db.reclaim_link("link-ab", "domain-b", "node-b2")
+            db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
                 .await
                 .unwrap()
                 .is_none()
@@ -1744,7 +1867,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            db.reclaim_link("link-ab", "domain-b", "node-b2")
+            db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
                 .await
                 .unwrap()
                 .is_none()
@@ -1761,7 +1884,7 @@ mod tests {
             .await
             .unwrap();
 
-        db.reclaim_link("link-ab", "domain-b", "node-b2")
+        db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
             .await
             .unwrap()
             .expect("link should be re-claimed");
@@ -1785,7 +1908,7 @@ mod tests {
         // node-b1's record is the one the re-claim would move; node-b2's live
         // record holds its new key.
         assert!(
-            db.reclaim_link("link-ab", "domain-b", "node-b2")
+            db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
                 .await
                 .is_err()
         );

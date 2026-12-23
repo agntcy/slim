@@ -516,6 +516,12 @@ pub struct LinkNegotiationPayload {
     /// responder sends 1088 byte ciphertext. Empty = classical encryption only.
     #[prost(bytes = "vec", optional, tag = "8")]
     pub link_kem_payload: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+    /// Epoch of the connection, set by the connecting side: it increases every
+    /// time the connecting node (re)creates a connection for the link, so the
+    /// control plane can tell which of two reports of the link is the newer one.
+    /// 0 = unknown (legacy peers, and the accepting side's reply).
+    #[prost(uint64, tag = "9")]
+    pub link_epoch: u64,
 }
 #[allow(clippy::all)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]

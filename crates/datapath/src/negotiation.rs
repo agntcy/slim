@@ -19,6 +19,49 @@ fn local_version() -> &'static str {
     slim_version::version()
 }
 
+/// Last epoch returned by [`next_link_epoch`].
+#[cfg(not(target_arch = "wasm32"))]
+static LAST_LINK_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Epoch for a new outgoing link connection: the current UNIX time in
+/// microseconds, bumped past the last epoch returned so that it strictly
+/// increases within the process. Wall-clock based so that it keeps increasing
+/// across a restart of the node, which a plain counter would not.
+///
+/// The control plane uses it to order the reports of a link from different
+/// nodes: every epoch of a link comes from its source node, so only the clock
+/// of that node matters.
+///
+/// Returns 0 (unknown) on wasm32, where `SystemTime` is not available and no
+/// control-plane links are created.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn next_link_epoch() -> u64 {
+    use std::sync::atomic::Ordering;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+        .unwrap_or_default();
+    let mut last = LAST_LINK_EPOCH.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.saturating_add(1));
+        match LAST_LINK_EPOCH.compare_exchange_weak(
+            last,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return next,
+            Err(current) => last = current,
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn next_link_epoch() -> u64 {
+    0
+}
+
 /// Parameters for running the link negotiation that come from the node's configuration.
 pub(crate) struct NegotiationParams<'a> {
     /// This node's identity (e.g. "slim/a").
@@ -83,6 +126,10 @@ where
         }
 
         let link_id = connection.link_id().unwrap_or_default();
+        // A new epoch for every connection attempt, so the accepting side's
+        // report of this connection outranks those of the previous ones.
+        let link_epoch = next_link_epoch();
+        connection.set_link_epoch(link_epoch);
 
         let negotiation_msg = ProtoMessage::builder().build_link_negotiation(
             &link_id,
@@ -93,6 +140,7 @@ where
             conn_type_to_link(params.connection_type),
             params.node_id,
             params.deployment_name,
+            link_epoch,
         );
 
         connection.send(negotiation_msg).await.map_err(|e| {
@@ -265,6 +313,7 @@ where
                 "link negotiation request rejected (empty link_id or replay)".to_string(),
             ));
         }
+        connection.set_link_epoch(payload.link_epoch);
 
         // Store remote node identity.
         if !remote_node_id.is_empty() {
@@ -348,6 +397,7 @@ where
             reply_conn_type,
             params.node_id,
             params.deployment_name,
+            0,
         );
         connection.send(reply).await.map_err(|e| {
             DataPathError::NegotiationError(format!(
@@ -376,4 +426,20 @@ fn conn_type_to_link(ct: ConnType) -> LinkConnectionType {
 
 fn kem_len(payload: &crate::api::LinkNegotiationPayload) -> usize {
     payload.link_kem_payload.as_ref().map_or(0, |b| b.len())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_epoch_strictly_increases_and_follows_the_clock() {
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros() as u64;
+        let epochs: Vec<u64> = (0..1000).map(|_| next_link_epoch()).collect();
+        assert!(epochs[0] >= before);
+        assert!(epochs.windows(2).all(|w| w[1] > w[0]));
+    }
 }

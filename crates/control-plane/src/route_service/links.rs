@@ -208,6 +208,7 @@ impl super::RouteService {
             status_msg: String::new(),
             created_at: SystemTime::now(),
             last_updated: SystemTime::now(),
+            link_epoch: 0,
         };
 
         match self.0.db.find_or_create_link(link).await {

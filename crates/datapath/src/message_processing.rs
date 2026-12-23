@@ -1740,10 +1740,10 @@ impl MessageProcessor {
         debug!(%idx, "connection registered after link negotiation");
 
         // Handle connection-type-specific post-negotiation logic.
-        let link_id = self
+        let (link_id, link_epoch) = self
             .forwarder()
             .get_connection(idx)
-            .and_then(|c| c.link_id())
+            .map(|c| (c.link_id().unwrap_or_default(), c.link_epoch()))
             .unwrap_or_default();
         let category = match result.connection_type {
             ConnType::Peer => {
@@ -1771,6 +1771,7 @@ impl MessageProcessor {
                         .send(DataPlaneEvent::LinkNegotiated {
                             conn_index: idx,
                             link_id,
+                            link_epoch,
                         })
                         .await;
                 }
@@ -2336,6 +2337,7 @@ mod tests {
             connection_type: 0,
             node_id: String::new(),
             deployment_name: String::new(),
+            link_epoch: 0,
         };
         // Unknown connection: handler returns Ok without panic.
         assert!(
