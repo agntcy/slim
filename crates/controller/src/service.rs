@@ -151,7 +151,22 @@ const LINK_RESTORE_MAX_DELAY: Duration = if cfg!(test) {
 
 /// Connect timeout of the connections that restore a link, when the link
 /// configuration sets none.
-const LINK_RESTORE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const LINK_RESTORE_CONNECT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(10)
+};
+
+/// Time a restore attempt is given, beyond the connect timeout, to open the
+/// stream of the link and negotiate it. The connect timeout only bounds the
+/// transport connect: a peer (or a proxy in front of it) that accepts the
+/// connection but never answers the stream would otherwise hold the restore
+/// forever.
+const LINK_RESTORE_HANDSHAKE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(30)
+};
 
 /// A link must stay up this long for its next drop to be restored after the
 /// first delay again. A link that the remote end keeps dropping right after
@@ -188,14 +203,14 @@ impl RouteSub {
     fn new(sub_id: u64, route: &v1::Route) -> Self {
         RouteSub {
             sub_id,
-            link_id: route
-                .link_id
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or_default()
-                .to_string(),
+            link_id: route_link_id(route).to_string(),
         }
     }
+}
+
+/// Link of a route, trimmed; empty if the route has none.
+fn route_link_id(route: &v1::Route) -> &str {
+    route.link_id.as_deref().map(str::trim).unwrap_or_default()
 }
 
 /// Restore bookkeeping of a control plane link.
@@ -1363,11 +1378,11 @@ impl ControllerService {
     ///
     /// `link_ops` is held to check the link before connecting and to adopt the
     /// new connection, but not while connecting, which can take long (up to
-    /// the connect timeout, or longer if the handshake stalls): configuration
-    /// commands are processed meanwhile. A command may then delete the link
-    /// or create it again; the new connection is closed in both cases, so a
-    /// link is never left with two connections nor connected once the control
-    /// plane removed it.
+    /// the connect timeout plus `LINK_RESTORE_HANDSHAKE_TIMEOUT`):
+    /// configuration commands are processed meanwhile. A command may then
+    /// delete the link or create it again; the new connection is closed in
+    /// both cases, so a link is never left with two connections nor connected
+    /// once the control plane removed it.
     async fn restore_link(&self, link_id: &str) -> LinkRestore {
         let mut client_config = {
             let _ops = self.inner.link_ops.lock().await;
@@ -1400,15 +1415,25 @@ impl ControllerService {
         if client_config.connect_timeout.is_zero() {
             client_config = client_config.with_connect_timeout(LINK_RESTORE_CONNECT_TIMEOUT);
         }
+        // Bound the whole attempt. Dropping the connect on timeout closes the
+        // connection it was setting up, if any (see
+        // `MessageProcessor::connect`), without a `LinkDown`.
+        let attempt_timeout = client_config
+            .connect_timeout
+            .saturating_add(LINK_RESTORE_HANDSHAKE_TIMEOUT);
 
-        let conn_id = match self
+        let connect = self
             .inner
             .message_processor
-            .connect(client_config, None, None)
-            .await
-        {
-            Ok((_, conn_id)) => conn_id,
-            Err(err) => return LinkRestore::Failed(format!("Connection failed: {}", err)),
+            .connect(client_config, None, None);
+        let conn_id = match tokio::time::timeout(attempt_timeout, connect).await {
+            Ok(Ok((_, conn_id))) => conn_id,
+            Ok(Err(err)) => return LinkRestore::Failed(format!("Connection failed: {}", err)),
+            Err(_) => {
+                return LinkRestore::Failed(format!(
+                    "connection not established within {attempt_timeout:?}"
+                ));
+            }
         };
 
         let outcome = {
@@ -1623,14 +1648,18 @@ impl ControllerService {
     ) -> Vec<v1::RouteAck> {
         let mut routes_status = Vec::new();
 
+        // A route is installed if it is tracked on its connection for its
+        // link: an entry of another link is left over from a dropped
+        // connection whose id was reused.
         let to_create: Vec<((ProtoName, u64), v1::Route)> = desired_subs
             .iter()
-            .filter(|((name, conn_id), _)| {
+            .filter(|((name, conn_id), route)| {
                 !self
                     .inner
                     .route_subscription_ids
                     .lock()
-                    .contains_key(&(name.clone(), *conn_id))
+                    .get(&(name.clone(), *conn_id))
+                    .is_some_and(|sub| sub.link_id == route_link_id(route))
             })
             .map(|((name, conn_id), sub)| ((name.clone(), *conn_id), (*sub).clone()))
             .collect();
@@ -1672,14 +1701,14 @@ impl ControllerService {
 
         for (name, conn_id, sub, result) in results {
             let (success, error_msg) = match result {
-                Ok(subscription_id) => {
-                    self.inner
-                        .route_subscription_ids
-                        .lock()
-                        .insert((name, conn_id), RouteSub::new(subscription_id, &sub));
-                    info!(?sub, "desired state: created route");
-                    (true, String::new())
-                }
+                Ok(subscription_id) => match self.track_route(name, conn_id, subscription_id, &sub)
+                {
+                    Ok(()) => {
+                        info!(?sub, "desired state: created route");
+                        (true, String::new())
+                    }
+                    Err(err) => (false, err),
+                },
                 Err(err) => (false, format!("Failed to subscribe: {}", err)),
             };
 
@@ -1691,6 +1720,42 @@ impl ControllerService {
         }
 
         routes_status
+    }
+
+    /// Track the route `route`, created on the connection `conn_id` by the
+    /// subscribe `sub_id`, for its later removal. Not tracked, and an error,
+    /// if the connection was closed, or its id reused by another link, while
+    /// waiting for the ack of the subscribe: the route went away with the
+    /// connection, and an entry would make a later connection with the same
+    /// id look like it has the route already.
+    ///
+    /// The connection is checked under the `route_subscription_ids` lock,
+    /// under which `SubscriptionsLost` removes the routes of a dropped
+    /// connection, which the data plane sends once the connection is gone: if
+    /// the routes were removed already, the connection is seen gone here.
+    fn track_route(
+        &self,
+        name: ProtoName,
+        conn_id: u64,
+        sub_id: u64,
+        route: &v1::Route,
+    ) -> Result<(), String> {
+        let sub = RouteSub::new(sub_id, route);
+        let mut subs = self.inner.route_subscription_ids.lock();
+        let live = self
+            .inner
+            .message_processor
+            .connection_table()
+            .get(conn_id)
+            .is_some_and(|conn| conn.link_id().as_deref() == Some(sub.link_id.as_str()));
+        if !live {
+            return Err(format!(
+                "connection {conn_id} of link {} closed before the route was acked",
+                sub.link_id
+            ));
+        }
+        subs.insert((name, conn_id), sub);
+        Ok(())
     }
 
     /// Handle new control messages.
@@ -1849,13 +1914,24 @@ impl ControllerService {
 
                                     match self.send_subscribe_message_with_ack(msg).await {
                                         Ok(subscription_id) => {
-                                            // Store the subscription_id for later unsubscription
-                                            self.inner.route_subscription_ids.lock().insert(
-                                                (name.clone(), conn),
-                                                RouteSub::new(subscription_id, route),
-                                            );
+                                            // Remember it to be restored with its
+                                            // link, even if the connection is gone.
                                             self.update_desired_route(route, true);
-                                            info!(?route, "Successfully created route");
+                                            // Store the subscription_id for later unsubscription
+                                            match self.track_route(
+                                                name.clone(),
+                                                conn,
+                                                subscription_id,
+                                                route,
+                                            ) {
+                                                Ok(()) => {
+                                                    info!(?route, "Successfully created route")
+                                                }
+                                                Err(err) => {
+                                                    route_success = false;
+                                                    route_error_msg = err;
+                                                }
+                                            }
                                         }
                                         Err(err) => {
                                             route_success = false;
@@ -5929,6 +6005,227 @@ mod tests {
         proxy.stop().await;
         target.stop().await;
         other.stop().await;
+    }
+
+    /// Data plane service that, while `stall` is set, accepts the stream of a
+    /// link and never answers it. Otherwise it serves the link with
+    /// `processor`.
+    #[derive(Clone)]
+    struct StallingService {
+        processor: Arc<MessageProcessor>,
+        stall: Arc<std::sync::atomic::AtomicBool>,
+        opened: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[tonic::async_trait]
+    impl slim_datapath::api::proto::dataplane::v1::data_plane_service_server::DataPlaneService
+        for StallingService
+    {
+        type OpenChannelStream = <MessageProcessor as slim_datapath::api::proto::dataplane::v1::data_plane_service_server::DataPlaneService>::OpenChannelStream;
+
+        async fn open_channel(
+            &self,
+            request: tonic::Request<tonic::Streaming<slim_datapath::api::ProtoMessage>>,
+        ) -> Result<tonic::Response<Self::OpenChannelStream>, Status> {
+            self.opened
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.stall.load(std::sync::atomic::Ordering::SeqCst) {
+                futures::future::pending::<()>().await;
+            }
+            self.processor.open_channel(request).await
+        }
+    }
+
+    /// A node on `addr` whose data plane server completes the HTTP/2
+    /// handshake but, while stalled, never answers the stream of a link.
+    struct StallingNode {
+        service: StallingService,
+        handle: JoinHandle<()>,
+    }
+
+    impl StallingNode {
+        async fn start(addr: &str) -> Self {
+            use slim_datapath::api::proto::dataplane::v1::data_plane_service_server::DataPlaneServiceServer;
+
+            let service = StallingService {
+                processor: Arc::new(MessageProcessor::new()),
+                stall: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                opened: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            let config = ServerConfig::with_endpoint(addr)
+                .with_tls_settings(slim_config::tls::server::TlsServerConfig::insecure());
+            let server = config
+                .to_server_future(&[DataPlaneServiceServer::new(service.clone())])
+                .await
+                .unwrap();
+            let handle = tokio::spawn(async move {
+                let _ = server.await;
+            });
+            wait_until(5, "stalling node listening", || {
+                std::net::TcpStream::connect(addr).is_ok()
+            })
+            .await;
+            StallingNode { service, handle }
+        }
+
+        fn opened(&self) -> usize {
+            self.service
+                .opened
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn answer(&self) {
+            self.service
+                .stall
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        async fn stop(self) {
+            self.service.processor.shutdown().await.ok();
+            self.handle.abort();
+            let _ = self.handle.await;
+        }
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn restore_attempt_stalled_on_an_unanswered_stream_times_out() {
+        let addr = unused_local_addr();
+        let remote = RemoteNode::start(&addr).await;
+        let cp = running_control_plane().await;
+        let controller = cp.controller.clone();
+        let mp = controller.inner.message_processor.clone();
+        let link_id = "unanswered-stream";
+        let restored = |mp: &MessageProcessor| {
+            link_conn(mp, link_id).is_some_and(|conn| has_route(mp, &route_name(), conn))
+        };
+
+        apply_link_with_route(&controller, link_id, &addr).await;
+        drop_link(&controller, remote, link_id).await;
+
+        // The address of the link now accepts connections and completes the
+        // HTTP/2 handshake, but never answers the stream of the link.
+        let node = StallingNode::start(&addr).await;
+        wait_until(10, "restore attempt opened the stream", || {
+            node.opened() > 0
+        })
+        .await;
+
+        // The attempt fails once its time is up, and is retried.
+        wait_until(10, "restore attempt timed out", || {
+            logs_contain("connection not established within")
+        })
+        .await;
+        assert!(link_conn(&mp, link_id).is_none(), "no connection is left");
+        wait_until(10, "restore retried", || node.opened() > 1).await;
+        assert!(restoring(&controller, link_id));
+
+        // Once the node answers, a later attempt restores the link.
+        node.answer();
+        wait_until(15, "link restored", || restored(&mp)).await;
+        wait_until(5, "restore finished", || !restoring(&controller, link_id)).await;
+        let mut link_conns = 0;
+        mp.connection_table().for_each(|_, c| {
+            if c.link_id().as_deref() == Some(link_id) {
+                link_conns += 1;
+            }
+        });
+        assert_eq!(link_conns, 1, "the timed out attempts left no connection");
+        assert!(link_conn(&node.service.processor, link_id).is_some());
+
+        // A later drop of the link is restored as well.
+        node.stop().await;
+        wait_until(5, "link dropped again", || {
+            link_conn(&mp, link_id).is_none()
+        })
+        .await;
+        let remote = RemoteNode::start(&addr).await;
+        wait_until(15, "link restored again", || restored(&mp)).await;
+        assert!(link_conn(&remote.processor, link_id).is_some());
+
+        drop(cp);
+        remote.stop().await;
+    }
+
+    #[tokio::test]
+    async fn route_tracked_for_another_link_on_the_same_connection_is_installed() {
+        let addr = unused_local_addr();
+        let remote = RemoteNode::start(&addr).await;
+        let cp = running_control_plane().await;
+        let controller = cp.controller.clone();
+        let mp = controller.inner.message_processor.clone();
+        let link_id = "route-of-another-link";
+
+        let ack = apply(&controller, desired_state_msg(&[(link_id, &addr)], vec![])).await;
+        assert!(ack.connections_status.iter().all(|a| a.success), "{ack:?}");
+        let conn = link_conn(&mp, link_id).expect("link must be connected");
+
+        // The route is tracked on the connection id, but for another link: a
+        // leftover of a dropped connection whose id was reused.
+        controller.inner.route_subscription_ids.lock().insert(
+            (route_name(), conn),
+            RouteSub {
+                sub_id: 1,
+                link_id: "other-link".to_string(),
+            },
+        );
+
+        let route = v1::Route {
+            name: Some(route_name()),
+            link_id: Some(link_id.to_string()),
+            direction: None,
+        };
+        let ack = apply(
+            &controller,
+            desired_state_msg(&[(link_id, &addr)], vec![route]),
+        )
+        .await;
+        assert!(ack.routes_status.iter().all(|a| a.success), "{ack:?}");
+        assert!(
+            has_route(&mp, &route_name(), conn),
+            "the route is installed"
+        );
+        let sub = controller
+            .inner
+            .route_subscription_ids
+            .lock()
+            .get(&(route_name(), conn))
+            .cloned()
+            .expect("route tracked");
+        assert_eq!(sub.link_id, link_id);
+        assert_ne!(sub.sub_id, 1);
+
+        drop(cp);
+        remote.stop().await;
+    }
+
+    #[tokio::test]
+    async fn route_acked_after_its_connection_is_gone_is_not_tracked() {
+        let controller = make_controller(vec![]);
+        let route = v1::Route {
+            name: Some(route_name()),
+            link_id: Some("gone-link".to_string()),
+            direction: None,
+        };
+
+        // The connection was removed while waiting for the ack.
+        assert!(
+            controller
+                .track_route(route_name(), 4242, 7, &route)
+                .is_err()
+        );
+        // The id now belongs to a connection without that link.
+        let (conn, _tx, _rx) = controller
+            .inner
+            .message_processor
+            .register_local_connection(false)
+            .unwrap();
+        assert!(
+            controller
+                .track_route(route_name(), conn, 7, &route)
+                .is_err()
+        );
+        assert!(controller.inner.route_subscription_ids.lock().is_empty());
     }
 
     #[tokio::test]

@@ -537,6 +537,11 @@ impl MessageProcessor {
         };
 
         let cancellation_token = CancellationToken::new();
+        // Closes the connection if this future is dropped before it returns
+        // the connection, e.g. by a caller that bounds the connect with a
+        // timeout: the negotiation task would otherwise register it later
+        // with nobody owning it.
+        let cancel_on_drop = cancellation_token.clone().drop_guard();
         let link_id = client_config.link_id.clone();
 
         match channel {
@@ -568,6 +573,7 @@ impl MessageProcessor {
                         "negotiation task terminated unexpectedly".to_string(),
                     )
                 })??;
+                cancel_on_drop.disarm();
 
                 // For peer connections established via client config (generic topology),
                 // auto-register in the forwarder and perform full sync.
@@ -603,6 +609,7 @@ impl MessageProcessor {
                         "negotiation task terminated unexpectedly".to_string(),
                     )
                 })??;
+                cancel_on_drop.disarm();
 
                 // For peer connections established via client config (generic topology),
                 // auto-register in the forwarder and perform full sync.

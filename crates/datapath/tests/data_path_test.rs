@@ -825,6 +825,69 @@ mod tests {
         client_processor.shutdown().await.ok();
     }
 
+    /// Dropping a `connect` future that has not returned yet closes the
+    /// connection it was setting up, even if the link negotiation already
+    /// registered it: no connection is left that nobody owns.
+    #[tokio::test]
+    async fn test_dropped_connect_leaves_no_connection() {
+        use futures::FutureExt;
+        use slim_config::conn_type::ConnType;
+
+        let port = reserve_local_port();
+        let (server_mp, server_handle) = start_dataplane_server(port).await;
+
+        let client_processor = MessageProcessor::new();
+        let link_id = "dropped-connect";
+        let mut client_config = ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}"));
+        client_config.tls_setting.insecure = true;
+        client_config.connection_type = ConnType::Remote;
+        client_config.link_id = link_id.to_string();
+        let has_link = |processor: &MessageProcessor| {
+            let mut found = false;
+            processor.connection_table().for_each(|_, conn| {
+                found |= conn.link_id().as_deref() == Some(link_id);
+            });
+            found
+        };
+
+        // Drive the connect by hand until the negotiation task registered the
+        // connection, then drop the connect before it returns. The test runs
+        // on a current-thread runtime: the negotiation task does not run
+        // between the check of the table and the poll, so the poll never sees
+        // a completed negotiation.
+        {
+            let mut connect = std::pin::pin!(client_processor.connect(
+                client_config,
+                None,
+                Some(SocketAddr::from(([127, 0, 0, 1], port))),
+            ));
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !has_link(&client_processor) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "connection not registered"
+                );
+                if let Some(res) = connect.as_mut().now_or_never() {
+                    panic!("connect returned before the connection was registered: {res:?}");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while has_link(&client_processor) || !server_mp.connection_table().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the connection of a dropped connect was not closed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        client_processor.shutdown().await.ok();
+        server_mp.shutdown().await.ok();
+        server_handle.abort();
+    }
+
     #[test]
     fn test_conn_type_index_stability() {
         use slim_config::conn_type::ConnType;
