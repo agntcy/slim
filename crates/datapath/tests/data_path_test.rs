@@ -615,6 +615,279 @@ mod tests {
         server_processor.shutdown().await.ok();
     }
 
+    /// A data plane server on 127.0.0.1:`port`, served by its own processor.
+    async fn start_dataplane_server(
+        port: u16,
+    ) -> (Arc<MessageProcessor>, tokio::task::JoinHandle<()>) {
+        let mut server_conf = ServerConfig::with_endpoint(&format!("127.0.0.1:{port}"));
+        server_conf.tls_setting.insecure = true;
+        let processor = Arc::new(MessageProcessor::new());
+        let server = server_conf
+            .to_server_future(&[DataPlaneServiceServer::from_arc(processor.clone())])
+            .await
+            .unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = server.await;
+        });
+        wait_for_server_ready(&format!("127.0.0.1:{port}"), 40).await;
+        (processor, handle)
+    }
+
+    /// Connect `processor` to the server on 127.0.0.1:`port`.
+    async fn connect_to(
+        processor: &MessageProcessor,
+        port: u16,
+        mut client_config: ClientConfig,
+    ) -> u64 {
+        client_config.tls_setting.insecure = true;
+        let (_, conn_index) = processor
+            .connect(
+                client_config,
+                None,
+                Some(SocketAddr::from(([127, 0, 0, 1], port))),
+            )
+            .await
+            .expect("error creating channel");
+        conn_index
+    }
+
+    /// Wait until `conn_index` is no longer in the connection table.
+    async fn wait_for_connection_removed(processor: &MessageProcessor, conn_index: u64) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while processor.connection_table().get(conn_index).is_some() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "connection {conn_index} not removed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Fail if a `LinkDown` arrives on `events` within half a second.
+    async fn assert_no_link_down(
+        events: &mut tokio::sync::mpsc::Receiver<slim_datapath::controller_events::DataPlaneEvent>,
+    ) {
+        use slim_datapath::controller_events::DataPlaneEvent;
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.recv()).await {
+            assert!(
+                !matches!(event, DataPlaneEvent::LinkDown { .. }),
+                "unexpected {event:?}"
+            );
+        }
+    }
+
+    /// When the stream of an outgoing Remote connection ends, the connection
+    /// is removed and the controller is told which link went down.
+    #[tokio::test]
+    async fn test_outgoing_remote_link_down_is_sent_to_controller() {
+        use slim_config::conn_type::ConnType;
+        use slim_datapath::controller_events::DataPlaneEvent;
+
+        let port = reserve_local_port();
+        let (server_mp, server_handle) = start_dataplane_server(port).await;
+
+        let client_processor = MessageProcessor::new();
+        let mut client_events = client_processor
+            .register_controller_events()
+            .expect("controller events already registered");
+        let mut client_config = ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}"));
+        client_config.connection_type = ConnType::Remote;
+        client_config.link_id = "link-down-test".to_string();
+        let conn_index = connect_to(&client_processor, port, client_config).await;
+
+        // The remote end goes away.
+        server_mp.shutdown().await.ok();
+        server_handle.abort();
+
+        let event = loop {
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(5), client_events.recv())
+                    .await
+                    .expect("timeout waiting for link down")
+                    .expect("controller events channel closed");
+            if matches!(event, DataPlaneEvent::LinkDown { .. }) {
+                break event;
+            }
+        };
+        assert_eq!(
+            event,
+            DataPlaneEvent::LinkDown {
+                conn_index,
+                link_id: "link-down-test".to_string(),
+            }
+        );
+        // Sent once the connection is gone.
+        assert!(
+            client_processor
+                .connection_table()
+                .get(conn_index)
+                .is_none()
+        );
+
+        client_processor.shutdown().await.ok();
+    }
+
+    /// A Remote connection closed on purpose with `disconnect` is not
+    /// reported as a link down.
+    #[tokio::test]
+    async fn test_no_link_down_on_disconnect() {
+        use slim_config::conn_type::ConnType;
+
+        let port = reserve_local_port();
+        let (server_mp, server_handle) = start_dataplane_server(port).await;
+
+        let client_processor = MessageProcessor::new();
+        let mut client_events = client_processor
+            .register_controller_events()
+            .expect("controller events already registered");
+        let mut client_config = ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}"));
+        client_config.connection_type = ConnType::Remote;
+        let conn_index = connect_to(&client_processor, port, client_config).await;
+
+        client_processor
+            .disconnect(conn_index)
+            .expect("disconnect failed");
+        wait_for_connection_removed(&client_processor, conn_index).await;
+        assert_no_link_down(&mut client_events).await;
+
+        client_processor.shutdown().await.ok();
+        server_mp.shutdown().await.ok();
+        server_handle.abort();
+    }
+
+    /// The end of an incoming Remote connection (the server side of a link)
+    /// is not reported as a link down.
+    #[tokio::test]
+    async fn test_no_link_down_for_incoming_remote_connection() {
+        use slim_config::conn_type::ConnType;
+        use slim_datapath::controller_events::DataPlaneEvent;
+
+        let port = reserve_local_port();
+        let (server_mp, server_handle) = start_dataplane_server(port).await;
+        let mut server_events = server_mp
+            .register_controller_events()
+            .expect("controller events already registered");
+
+        let client_processor = MessageProcessor::new();
+        let mut client_config = ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}"));
+        client_config.connection_type = ConnType::Remote;
+        connect_to(&client_processor, port, client_config).await;
+
+        let server_conn =
+            match tokio::time::timeout(std::time::Duration::from_secs(5), server_events.recv())
+                .await
+                .expect("timeout waiting for controller event")
+                .expect("controller events channel closed")
+            {
+                DataPlaneEvent::LinkNegotiated { conn_index, .. } => conn_index,
+                other => panic!("unexpected event {other:?}"),
+            };
+
+        // The client goes away: the server side of the link is removed.
+        client_processor.shutdown().await.ok();
+        wait_for_connection_removed(&server_mp, server_conn).await;
+        assert_no_link_down(&mut server_events).await;
+
+        server_mp.shutdown().await.ok();
+        server_handle.abort();
+    }
+
+    /// An Edge connection that is removed after it failed to reconnect is not
+    /// reported as a link down.
+    #[tokio::test]
+    async fn test_no_link_down_for_edge_connection() {
+        use slim_config::client::BackoffConfig;
+        use slim_config::conn_type::ConnType;
+
+        let port = reserve_local_port();
+        let (server_mp, server_handle) = start_dataplane_server(port).await;
+
+        let client_processor = MessageProcessor::new();
+        let mut client_events = client_processor
+            .register_controller_events()
+            .expect("controller events already registered");
+        let mut client_config =
+            ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}")).with_backoff(
+                BackoffConfig::new_fixed_interval(std::time::Duration::from_millis(50), 2),
+            );
+        client_config.connection_type = ConnType::Edge;
+        let conn_index = connect_to(&client_processor, port, client_config).await;
+
+        // The remote end goes away and does not come back: the reconnection
+        // attempts fail and the connection is removed.
+        server_mp.shutdown().await.ok();
+        server_handle.abort();
+        wait_for_connection_removed(&client_processor, conn_index).await;
+        assert_no_link_down(&mut client_events).await;
+
+        client_processor.shutdown().await.ok();
+    }
+
+    /// Dropping a `connect` future that has not returned yet closes the
+    /// connection it was setting up, even if the link negotiation already
+    /// registered it: no connection is left that nobody owns.
+    #[tokio::test]
+    async fn test_dropped_connect_leaves_no_connection() {
+        use futures::FutureExt;
+        use slim_config::conn_type::ConnType;
+
+        let port = reserve_local_port();
+        let (server_mp, server_handle) = start_dataplane_server(port).await;
+
+        let client_processor = MessageProcessor::new();
+        let link_id = "dropped-connect";
+        let mut client_config = ClientConfig::with_endpoint(&format!("http://127.0.0.1:{port}"));
+        client_config.tls_setting.insecure = true;
+        client_config.connection_type = ConnType::Remote;
+        client_config.link_id = link_id.to_string();
+        let has_link = |processor: &MessageProcessor| {
+            let mut found = false;
+            processor.connection_table().for_each(|_, conn| {
+                found |= conn.link_id().as_deref() == Some(link_id);
+            });
+            found
+        };
+
+        // Drive the connect by hand until the negotiation task registered the
+        // connection, then drop the connect before it returns. The test runs
+        // on a current-thread runtime: the negotiation task does not run
+        // between the check of the table and the poll, so the poll never sees
+        // a completed negotiation.
+        {
+            let mut connect = std::pin::pin!(client_processor.connect(
+                client_config,
+                None,
+                Some(SocketAddr::from(([127, 0, 0, 1], port))),
+            ));
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !has_link(&client_processor) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "connection not registered"
+                );
+                if let Some(res) = connect.as_mut().now_or_never() {
+                    panic!("connect returned before the connection was registered: {res:?}");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while has_link(&client_processor) || !server_mp.connection_table().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the connection of a dropped connect was not closed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        client_processor.shutdown().await.ok();
+        server_mp.shutdown().await.ok();
+        server_handle.abort();
+    }
+
     #[test]
     fn test_conn_type_index_stability() {
         use slim_config::conn_type::ConnType;
