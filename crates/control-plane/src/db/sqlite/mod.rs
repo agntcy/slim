@@ -691,18 +691,21 @@ impl DataAccess for SqliteDb {
             context: "get_link pool",
             msg: e.to_string(),
         })?;
-        links::table
+        let mut q = links::table
             .filter(links::link_id.eq(link_id))
             .filter(links::status.ne(LinkStatus::Deleted))
-            .filter(
+            .into_boxed();
+        if !source_node_id.is_empty() && !dest_node_id.is_empty() {
+            q = q.filter(
                 links::source_node_id
                     .eq(source_node_id)
                     .and(links::dest_node_id.eq(dest_node_id))
                     .or(links::source_node_id
                         .eq(dest_node_id)
                         .and(links::dest_node_id.eq(source_node_id))),
-            )
-            .order(links::last_updated.desc())
+            );
+        }
+        q.order(links::last_updated.desc())
             .first::<Link>(&mut conn)
             .await
             .optional()
@@ -1613,6 +1616,20 @@ mod tests {
             .await
             .unwrap();
         assert!(db.get_link("lid", "src", "dst").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn get_link_skips_node_filter_when_a_node_id_is_empty() {
+        let (_f, db) = tmp_db().await;
+        db.add_link(make_link("src", "dst", "ep:8080", "lid"))
+            .await
+            .unwrap();
+        assert!(db.get_link("lid", "", "").await.unwrap().is_some());
+        assert!(db.get_link("lid", "src", "").await.unwrap().is_some());
+        assert!(db.get_link("lid", "", "dst").await.unwrap().is_some());
+        assert!(db.get_link("lid", "dst", "src").await.unwrap().is_some());
+        assert!(db.get_link("lid", "a", "b").await.unwrap().is_none());
+        assert!(db.get_link("other", "", "").await.unwrap().is_none());
     }
 
     #[tokio::test]
