@@ -221,16 +221,15 @@ impl SqliteDb {
     }
 
     /// Set a route's status (and message) unless it has already been soft-deleted.
-    /// Returns Ok(()) even when the route is missing or deleted — both are acceptable
-    /// because a concurrent delete may have removed this route while the reconciler
-    /// was waiting for an ack.
+    /// A soft-deleted route is left untouched and Ok(()) is returned; a route that
+    /// no longer exists returns `Error::RouteNotFound` (same as the in-memory backend).
     async fn set_route_status(&self, route_id: &str, status: RouteStatus, msg: &str) -> Result<()> {
         let ts = DbTimestamp::from(SystemTime::now());
         let mut conn = self.pool.get().await.map_err(|e| Error::DbError {
             context: "set_route_status pool",
             msg: e.to_string(),
         })?;
-        diesel::update(
+        let n = diesel::update(
             routes::table
                 .find(route_id)
                 .filter(routes::status.ne(RouteStatus::Deleted)),
@@ -246,6 +245,23 @@ impl SqliteDb {
             context: "set_route_status",
             msg: e.to_string(),
         })?;
+        if n == 0 {
+            // Nothing updated: either the route is soft-deleted (left as is) or gone.
+            let exists: i64 = routes::table
+                .find(route_id)
+                .count()
+                .get_result(&mut conn)
+                .await
+                .map_err(|e| Error::DbError {
+                    context: "set_route_status exists",
+                    msg: e.to_string(),
+                })?;
+            if exists == 0 {
+                return Err(Error::RouteNotFound {
+                    id: route_id.to_string(),
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -1691,6 +1707,31 @@ mod tests {
         let got = db.get_route_by_id(&r.id).await.unwrap().unwrap();
         assert_eq!(got.status, RouteStatus::Failed);
         assert_eq!(got.status_msg, "oops");
+    }
+
+    #[tokio::test]
+    async fn mark_route_status_missing_route_is_not_found() {
+        let (_f, db) = tmp_db().await;
+        assert!(matches!(
+            db.mark_route_applied("nonexistent").await,
+            Err(Error::RouteNotFound { .. })
+        ));
+        assert!(matches!(
+            db.mark_route_failed("nonexistent", "oops").await,
+            Err(Error::RouteNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn mark_route_status_keeps_soft_deleted_route() {
+        let (_f, db) = tmp_db().await;
+        let r = db.add_route(make_route("src", "dst", "lnk")).await.unwrap();
+        db.mark_route_deleted(&r.id).await.unwrap();
+        db.mark_route_applied(&r.id).await.unwrap();
+        db.mark_route_failed(&r.id, "oops").await.unwrap();
+        let got = db.get_route_by_id(&r.id).await.unwrap().unwrap();
+        assert_eq!(got.status, RouteStatus::Deleted);
+        assert!(got.status_msg.is_empty());
     }
 
     #[tokio::test]

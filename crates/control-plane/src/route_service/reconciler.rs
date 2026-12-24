@@ -169,12 +169,26 @@ async fn handle_request(
         }
     };
 
-    let enqueue_nodes =
+    let (enqueue_nodes, links_changed) =
         process_connection_acks(db, &ack, &links, &desired_link_ids, node_id).await?;
+    if links_changed {
+        needs_requeue = true;
+    }
 
+    // The link may have been restored (e.g. the gateway re-registered) after
+    // the snapshot was taken. Only delete a record that is still soft-deleted,
+    // atomically, so a restored record is not wiped; re-queue so the next push
+    // re-creates the connection.
     for link in &deleted_links {
-        db.delete_link(link).await?;
-        tracing::info!("reconciler: deleted link record for {}", link.link_id);
+        if db.delete_link_if_deleted(link).await? {
+            tracing::info!("reconciler: deleted link record for {}", link.link_id);
+        } else {
+            tracing::info!(
+                "reconciler: link {} is not deleted any more, keeping record",
+                link.link_id
+            );
+            needs_requeue = true;
+        }
     }
 
     if process_route_acks(db, &ack, &included_routes, node_id).await? {
@@ -364,8 +378,9 @@ async fn process_connection_acks(
     links: &[crate::db::Link],
     desired_link_ids: &HashSet<String>,
     node_id: &str,
-) -> Result<HashSet<String>> {
+) -> Result<(HashSet<String>, bool)> {
     let enqueue_nodes: HashSet<String> = HashSet::new();
+    let mut needs_requeue = false;
 
     let links_by_id: HashMap<&str, &crate::db::Link> = links
         .iter()
@@ -385,39 +400,64 @@ async fn process_connection_acks(
             None => continue,
         };
 
-        let mut updated = current_link.clone();
-        if conn_ack.success {
-            if !current_link.dest_node_id.is_empty() {
-                // Link already claimed — keep it Applied.
-                updated.status = LinkStatus::Applied;
-            } else {
-                // Source confirmed the connection. Move to Connecting — the link
-                // becomes Applied only when the destination claims it.
-                updated.status = LinkStatus::Connecting;
-            }
-            updated.status_msg = String::new();
-            tracing::info!(
-                "reconciler: link {} ({}→dest_domain:{}) status={:?}",
-                current_link.link_id,
-                current_link.source_node_id,
-                current_link.dest_domain,
-                updated.status
-            );
-        } else {
-            updated.status = LinkStatus::Failed;
-            updated.status_msg = conn_ack.error_msg.clone();
-            tracing::warn!(
-                "reconciler: link {} ({}→dest_domain:{}) failed: {}",
-                current_link.link_id,
-                current_link.source_node_id,
-                current_link.dest_domain,
-                conn_ack.error_msg
-            );
+        if apply_connection_ack(db, current_link, conn_ack).await? {
+            needs_requeue = true;
         }
-        db.update_link(updated).await?;
     }
 
-    Ok(enqueue_nodes)
+    Ok((enqueue_nodes, needs_requeue))
+}
+
+/// Record a connection ACK on `current_link`, the latest record read from the DB.
+/// Returns true when the record changed under us (e.g. a concurrent re-claim
+/// moved it to another key) and the node must be reconciled again.
+async fn apply_connection_ack(
+    db: &SharedDb,
+    current_link: crate::db::Link,
+    conn_ack: &crate::api::proto::controller::proto::v1::ConnectionAck,
+) -> Result<bool> {
+    let mut updated = current_link.clone();
+    if conn_ack.success {
+        if !current_link.dest_node_id.is_empty() {
+            // Link already claimed — keep it Applied.
+            updated.status = LinkStatus::Applied;
+        } else {
+            // Source confirmed the connection. Move to Connecting — the link
+            // becomes Applied only when the destination claims it.
+            updated.status = LinkStatus::Connecting;
+        }
+        updated.status_msg = String::new();
+        tracing::info!(
+            "reconciler: link {} ({}→dest_domain:{}) status={:?}",
+            current_link.link_id,
+            current_link.source_node_id,
+            current_link.dest_domain,
+            updated.status
+        );
+    } else {
+        updated.status = LinkStatus::Failed;
+        updated.status_msg = conn_ack.error_msg.clone();
+        tracing::warn!(
+            "reconciler: link {} ({}→dest_domain:{}) failed: {}",
+            current_link.link_id,
+            current_link.source_node_id,
+            current_link.dest_domain,
+            conn_ack.error_msg
+        );
+    }
+    match db.update_link(updated).await {
+        Ok(()) => Ok(false),
+        Err(Error::LinkNotFound { .. }) => {
+            // The record was moved or removed between the read and the update
+            // (e.g. re-claimed by another node of the domain).
+            tracing::debug!(
+                "reconciler: link {} changed while processing its ack, requeuing",
+                current_link.link_id
+            );
+            Ok(true)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 // ── Process route ACKs ─────────────────────────────────────────────────────
@@ -480,8 +520,18 @@ async fn process_route_acks(
         };
 
         if route_ack.success {
-            db.mark_route_applied(&route.id).await?;
-            tracing::debug!("reconciler: marked route {} as applied", route.id);
+            match db.mark_route_applied(&route.id).await {
+                Ok(()) => {
+                    tracing::debug!("reconciler: marked route {} as applied", route.id);
+                }
+                Err(Error::RouteNotFound { .. }) => {
+                    // The route was removed or moved while the node applied it
+                    // (e.g. a link re-claimed by another node).
+                    tracing::debug!("reconciler: route {} no longer exists, requeuing", route.id);
+                    needs_requeue = true;
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             let err_msg = route_ack.error_msg.clone();
 
@@ -495,10 +545,295 @@ async fn process_route_acks(
                 continue;
             }
 
-            db.mark_route_failed(&route.id, &err_msg).await?;
-            tracing::error!("reconciler: marked route {} as failed: {err_msg}", route.id);
+            match db.mark_route_failed(&route.id, &err_msg).await {
+                Ok(()) => {
+                    tracing::error!("reconciler: marked route {} as failed: {err_msg}", route.id);
+                }
+                Err(Error::RouteNotFound { .. }) => {
+                    // Same as the success case: the route went away meanwhile.
+                    tracing::debug!(
+                        "reconciler: failed route {} no longer exists, requeuing",
+                        route.id
+                    );
+                    needs_requeue = true;
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
 
     Ok(needs_requeue)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use slim_config::client::ServerConnectionConfig;
+
+    use super::*;
+    use crate::api::proto::controller::proto::v1::ConfigurationCommandAck;
+    use crate::db::Link;
+    use crate::db::inmemory::InMemoryDb;
+
+    fn link(status: LinkStatus) -> Link {
+        Link {
+            link_id: "link-ab".to_string(),
+            source_node_id: "node-a".to_string(),
+            source_domain: "domain-a".to_string(),
+            dest_node_id: "node-b".to_string(),
+            dest_domain: "domain-b".to_string(),
+            dest_endpoint: "127.0.0.1:1000".to_string(),
+            conn_config_data: ServerConnectionConfig::default(),
+            status,
+            status_msg: String::new(),
+            created_at: SystemTime::now(),
+            last_updated: SystemTime::now(),
+            link_epoch: 0,
+        }
+    }
+
+    /// Reconcile `node-a` whose link is soft-deleted. While the node processes
+    /// the removal, the destination re-registers and the link is restored.
+    /// Returns the DB and the queue after the reconciliation.
+    async fn reconcile_with_restore_during_ack() -> (SharedDb, WorkQueue<String>) {
+        let db = InMemoryDb::shared();
+        db.add_link(link(LinkStatus::Deleted)).await.unwrap();
+
+        let handler = DefaultNodeCommandHandler::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        handler.add_stream("node-a", tx).await;
+
+        let node_db = db.clone();
+        let node_handler = handler.clone();
+        let fake_node = tokio::spawn(async move {
+            let msg = rx.recv().await.unwrap().unwrap();
+            // Re-registration restores the link after the reconciler's snapshot.
+            let mut restored = link(LinkStatus::Pending);
+            restored.last_updated = SystemTime::now();
+            node_db.update_link(restored).await.unwrap();
+            let ack = ControlMessage {
+                message_id: Uuid::new_v4().to_string(),
+                payload: Some(Payload::ConfigCommandAck(ConfigurationCommandAck {
+                    original_message_id: msg.message_id,
+                    connections_status: vec![],
+                    routes_status: vec![],
+                })),
+            };
+            node_handler.response_received("node-a", ack).await;
+        });
+
+        let queue = WorkQueue::new();
+        handle_request(&db, &handler, &queue, "node-a")
+            .await
+            .unwrap();
+        fake_node.await.unwrap();
+        (db, queue)
+    }
+
+    /// A link restored while the removal was in flight must survive the
+    /// reconciliation and be pushed again, instead of being hard-deleted
+    /// and leaving the node with no upstream link.
+    #[tokio::test]
+    async fn link_restored_during_removal_is_kept_and_requeued() {
+        let (db, queue) = reconcile_with_restore_during_ack().await;
+
+        let links = db.get_links_for_node("node-a").await.unwrap();
+        assert_eq!(links.len(), 1, "restored link must not be deleted");
+        assert_eq!(links[0].status, LinkStatus::Pending);
+        assert_eq!(queue.len(), 0, "retry is delayed, not immediate");
+        tokio::time::timeout(Duration::from_secs(10), queue.pop())
+            .await
+            .expect("node must be re-queued")
+            .expect("queue open");
+    }
+
+    /// A link that stays deleted is still hard-deleted after the ack.
+    #[tokio::test]
+    async fn link_still_deleted_is_removed() {
+        let db = InMemoryDb::shared();
+        db.add_link(link(LinkStatus::Deleted)).await.unwrap();
+        let handler = DefaultNodeCommandHandler::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        handler.add_stream("node-a", tx).await;
+        let node_handler = handler.clone();
+        tokio::spawn(async move {
+            let msg = rx.recv().await.unwrap().unwrap();
+            let ack = ControlMessage {
+                message_id: Uuid::new_v4().to_string(),
+                payload: Some(Payload::ConfigCommandAck(ConfigurationCommandAck {
+                    original_message_id: msg.message_id,
+                    connections_status: vec![],
+                    routes_status: vec![],
+                })),
+            };
+            node_handler.response_received("node-a", ack).await;
+        });
+
+        let queue = WorkQueue::new();
+        handle_request(&db, &handler, &queue, "node-a")
+            .await
+            .unwrap();
+        assert!(db.get_links_for_node("node-a").await.unwrap().is_empty());
+    }
+
+    async fn sqlite_db() -> (tempfile::NamedTempFile, SharedDb) {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        let db = crate::db::sqlite::SqliteDb::shared(f.path().to_str().unwrap())
+            .await
+            .unwrap();
+        (f, db)
+    }
+
+    /// Process an ack (`success` or failure) for a route that is not in the DB
+    /// any more and return whether the node is requeued.
+    async fn ack_missing_route(db: &SharedDb, success: bool) -> Result<bool> {
+        use crate::api::proto::controller::proto::v1::{Route as ProtoRoute, RouteAck};
+        use crate::db::{Route, RouteStatus};
+
+        let route = Route {
+            id: "route-gone".to_string(),
+            source_node_id: "node-a".to_string(),
+            source_domain: String::new(),
+            dest_node_id: "node-b".to_string(),
+            dest_domain: String::new(),
+            link_id: Some("link-ab".to_string()),
+            component0: "org".to_string(),
+            component1: "ns".to_string(),
+            component2: "svc".to_string(),
+            component_id: None,
+            status: RouteStatus::Pending,
+            status_msg: String::new(),
+            created_at: SystemTime::now(),
+            last_updated: SystemTime::now(),
+        };
+        let key: SubKey = (
+            "org".to_string(),
+            "ns".to_string(),
+            "svc".to_string(),
+            None,
+            "link-ab".to_string(),
+        );
+        let included: HashMap<SubKey, &Route> = HashMap::from([(key, &route)]);
+        let ack = ConfigurationCommandAck {
+            original_message_id: "m".to_string(),
+            connections_status: vec![],
+            routes_status: vec![RouteAck {
+                route: Some(ProtoRoute {
+                    name: Some(slim_datapath::api::ProtoName::from_strings([
+                        "org", "ns", "svc",
+                    ])),
+                    link_id: Some("link-ab".to_string()),
+                    direction: None,
+                }),
+                success,
+                error_msg: if success {
+                    String::new()
+                } else {
+                    "subscription rejected".to_string()
+                },
+            }],
+        };
+
+        process_route_acks(db, &ack, &included, "node-a").await
+    }
+
+    /// A route removed or moved while the node applied it (for example when its
+    /// link was re-claimed by another node) is not an error: the node is just
+    /// reconciled again.
+    #[tokio::test]
+    async fn ack_of_a_route_that_no_longer_exists_requeues_the_node() {
+        let db = InMemoryDb::shared();
+        assert!(ack_missing_route(&db, true).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn failure_ack_of_a_route_that_no_longer_exists_requeues_the_node() {
+        let db = InMemoryDb::shared();
+        assert!(ack_missing_route(&db, false).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn ack_of_a_route_that_no_longer_exists_requeues_the_node_sqlite() {
+        let (_f, db) = sqlite_db().await;
+        assert!(ack_missing_route(&db, true).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn failure_ack_of_a_route_that_no_longer_exists_requeues_the_node_sqlite() {
+        let (_f, db) = sqlite_db().await;
+        assert!(ack_missing_route(&db, false).await.unwrap());
+    }
+
+    /// A connection ack whose link record is moved by a concurrent re-claim
+    /// between the read and the update requeues the node instead of failing
+    /// the whole reconciliation.
+    async fn connection_ack_on_reclaimed_link(db: SharedDb) {
+        use crate::api::proto::controller::proto::v1::ConnectionAck;
+
+        db.add_link(link(LinkStatus::Connecting)).await.unwrap();
+        // Read by the reconciler...
+        let current = db
+            .get_link("link-ab", "node-a", "node-b")
+            .await
+            .unwrap()
+            .unwrap();
+        // ...then another node of the domain re-claims the link.
+        db.reclaim_link("link-ab", "domain-b", "node-b2", 0)
+            .await
+            .unwrap()
+            .expect("link should be re-claimed");
+
+        let conn_ack = ConnectionAck {
+            link_id: "link-ab".to_string(),
+            success: true,
+            error_msg: String::new(),
+        };
+        let requeue = apply_connection_ack(&db, current, &conn_ack).await.unwrap();
+        assert!(requeue);
+
+        let links = db.list_all_links().await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].dest_node_id, "node-b2");
+        assert_eq!(links[0].status, LinkStatus::Applied);
+    }
+
+    #[tokio::test]
+    async fn connection_ack_on_reclaimed_link_requeues_the_node() {
+        connection_ack_on_reclaimed_link(InMemoryDb::shared()).await;
+    }
+
+    #[tokio::test]
+    async fn connection_ack_on_reclaimed_link_requeues_the_node_sqlite() {
+        let (_f, db) = sqlite_db().await;
+        connection_ack_on_reclaimed_link(db).await;
+    }
+
+    /// A connection ack on a link that did not change is recorded without a requeue.
+    #[tokio::test]
+    async fn connection_acks_on_a_current_link_do_not_requeue() {
+        use crate::api::proto::controller::proto::v1::ConnectionAck;
+
+        let db = InMemoryDb::shared();
+        db.add_link(link(LinkStatus::Pending)).await.unwrap();
+        let links = db.list_all_links().await.unwrap();
+        let ack = ConfigurationCommandAck {
+            original_message_id: "m".to_string(),
+            connections_status: vec![ConnectionAck {
+                link_id: "link-ab".to_string(),
+                success: true,
+                error_msg: String::new(),
+            }],
+            routes_status: vec![],
+        };
+        let desired = HashSet::from(["link-ab".to_string()]);
+        let (_, requeue) = process_connection_acks(&db, &ack, &links, &desired, "node-a")
+            .await
+            .unwrap();
+        assert!(!requeue);
+        assert_eq!(
+            db.list_all_links().await.unwrap()[0].status,
+            LinkStatus::Applied
+        );
+    }
 }
