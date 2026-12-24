@@ -1389,6 +1389,31 @@ mod tests {
         assert_eq!(got.status_msg, "oops");
     }
 
+    #[tokio::test]
+    async fn mark_route_status_missing_route_is_not_found() {
+        let db = db();
+        assert!(matches!(
+            db.mark_route_applied("nonexistent").await,
+            Err(Error::RouteNotFound { .. })
+        ));
+        assert!(matches!(
+            db.mark_route_failed("nonexistent", "oops").await,
+            Err(Error::RouteNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn mark_route_status_keeps_soft_deleted_route() {
+        let db = db();
+        let r = db.add_route(make_route("src", "dst", "lnk")).await.unwrap();
+        db.mark_route_deleted(&r.id).await.unwrap();
+        db.mark_route_applied(&r.id).await.unwrap();
+        db.mark_route_failed(&r.id, "oops").await.unwrap();
+        let got = db.get_route_by_id(&r.id).await.unwrap().unwrap();
+        assert_eq!(got.status, RouteStatus::Deleted);
+        assert!(got.status_msg.is_empty());
+    }
+
     // ── Link CRUD ──────────────────────────────────────────────────────────
 
     #[tokio::test]
