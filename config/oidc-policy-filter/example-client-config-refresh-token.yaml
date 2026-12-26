@@ -1,0 +1,55 @@
+# Copyright AGNTCY Contributors (https://github.com/agntcy)
+# SPDX-License-Identifier: Apache-2.0
+#
+# Data-plane client authenticating with a file-backed refresh token.
+#
+# This is the flow to use for long-lived processes. `refresh_token_file` is a
+# read-write binding: the token is read from the file at startup, and when the
+# IdP rotates it the new value is written back to the same path (mode 0600), so
+# a restart resumes the chain instead of replaying a token the IdP has already
+# invalidated.
+#
+# A refresh token serves one process at a time: whoever exchanges it invalidates
+# the copy everyone else holds. Point each long-lived consumer at its own file.
+#
+# `slimctl login` writes a refresh token to ~/.slimctl/refresh_token. Copy it to
+# the path below to seed this process, then let this process own its copy.
+
+tracing:
+  log_level: debug
+  display_thread_names: true
+  display_thread_ids: true
+
+runtime:
+  n_cores: 0
+  thread_name: "slim-data-plane"
+  drain_timeout: 10s
+
+services:
+  slim/0:
+    dataplane:
+      clients:
+        - endpoint: "https://localhost:46357"
+          tls:
+            ca_source:
+              type: file
+              path: "./config/crypto/server-ca-cert.pem"
+          auth:
+            type: oidc
+            # Token provider (refresh-token grant, file-backed).
+            # The `groups` claim must be issued by the IdP and satisfy the
+            # server-side policy (i.e. include "slim-node").
+            issuer_url: "https://auth.example.com"
+            client_id: "slim-client"
+            # Read at startup; rotations are written back to this path.
+            refresh_token_file: "/var/lib/slim/refresh_token"
+            # Optional companion cache. A still-valid access token found here
+            # skips the token endpoint on startup; refreshed tokens are written
+            # back here too.
+            access_token_file: "/var/lib/slim/access_token"
+            # `scope` is sent only with the client credentials grant, so it has
+            # no effect in this flow and is omitted.
+            # Only used when this auth block also verifies tokens (server side).
+            # audience: "slim"
+
+      servers: []
