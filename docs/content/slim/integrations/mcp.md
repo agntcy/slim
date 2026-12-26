@@ -48,4 +48,4 @@ To connect an existing MCP server without changing it, run [`mcp-proxy`](https:/
 
 - [SLIM SDK](../components/sdk/index.md) — connect and build SLIM-enabled apps
 - [Sessions](../architecture/sessions/index.md) — how SLIM establishes secure sessions
-- [Authentication](../architecture/authentication.md) — shared secret, mTLS, and SPIFFE options
+- [Authentication](../architecture/authentication.md): network authentication on links, and end-to-end authentication in the session layer

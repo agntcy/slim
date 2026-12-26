@@ -112,4 +112,4 @@ The control plane manages the routing infrastructure independently from message 
 
 - [Naming](./naming.md) — Client and channel naming conventions, anycast vs. unicast
 - [Sessions](./sessions/index.md) — Point-to-point and group session types
-- [Authentication](./authentication.md) — Identity management with JWT, shared secrets, and SPIRE
+- [Authentication](./authentication.md): network authentication on links, and end-to-end authentication in the session layer
