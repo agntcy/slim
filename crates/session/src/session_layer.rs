@@ -125,7 +125,7 @@ where
     /// map from session id to session context
     /// once a new session is created on reception of a join request, store it temporarily
     /// in this map waiting for the welcome message before notifying it to the application
-    to_notify: SyncRwLock<HashMap<u32, SessionContext>>,
+    to_notify: Arc<SyncRwLock<HashMap<u32, SessionContext>>>,
 
     /// direction to use for the new sessions
     direction: Direction,
@@ -301,7 +301,7 @@ where
             tx_slim,
             tx_app,
             tx_session,
-            to_notify: SyncRwLock::new(HashMap::new()),
+            to_notify: Arc::new(SyncRwLock::new(HashMap::new())),
             direction,
             subscription_manager,
             service_id,
@@ -867,6 +867,7 @@ where
     ) {
         let pool_clone = self.pool.clone();
         let reserved_ids = self.reserved_ids.clone();
+        let to_notify = self.to_notify.clone();
         // Cloned so a session teardown can also drop its persisted footprint.
         let kv_store = self.kv_store.clone();
         let group_storage = self.group_storage.clone();
@@ -933,6 +934,7 @@ where
                                 // Only now free the id (if it is in the pool): until then no
                                 // session can reserve it.
                                 if owner.is_some() {
+                                    to_notify.write().remove(&session_id);
                                     pool_clone.write().remove(&session_id);
                                 }
                             }
@@ -2752,5 +2754,36 @@ mod tests {
             "a join request with an out-of-range id must not spawn a task"
         );
         assert!(session_layer.reserved_ids.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_deleted_session_leaves_no_pending_notification() {
+        let (session_layer, _rx_slim, _rx_app) = setup_secret_session_layer();
+        let mut message = multicast_join_request(&session_layer);
+        sign_as(
+            &mut message,
+            &SharedSecret::new("remote", JOIN_TEST_SECRET).unwrap(),
+        );
+
+        session_layer
+            .handle_message_from_slim(message)
+            .await
+            .unwrap();
+        wait_for_join_task(&session_layer).await;
+        assert_eq!(session_layer.to_notify.read().len(), 1);
+
+        session_layer.remove_session(42).unwrap().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !session_layer.is_pool_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the session must leave the pool");
+
+        assert!(
+            session_layer.to_notify.read().is_empty(),
+            "a deleted session must not stay pending a GroupWelcome"
+        );
     }
 }

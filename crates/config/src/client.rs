@@ -272,6 +272,7 @@ pub struct ClientConfig {
     /// Link identifier for this connection, used during link negotiation.
     /// Defaults to a randomly generated UUID v4.
     #[serde(default = "default_link_id")]
+    #[schemars(transform = no_schema_default)]
     pub link_id: String,
 
     /// Flag to enforce header integrity validation
@@ -317,6 +318,12 @@ impl Default for ClientConfig {
             connection_type: ConnType::default(),
         }
     }
+}
+
+/// Leaves the default out of the schema: `default_link_id` returns a new id on
+/// every call, so the generated schema would change on every run.
+fn no_schema_default(schema: &mut schemars::Schema) {
+    schema.remove("default");
 }
 
 fn default_link_id() -> String {

@@ -43,4 +43,4 @@ SDK applications connect to a SLIM node and communicate over the data plane. The
 
 - [Architecture](../architecture/index.md) — The four-layer SLIM stack
 - [Getting Started](../slim-howto.md) — Install all components and run a first example
-- [Authentication](../architecture/authentication.md) — TLS, mTLS, JWT, and SPIRE options
+- [Authentication](../architecture/authentication.md): network authentication on links, and end-to-end authentication in the session layer
