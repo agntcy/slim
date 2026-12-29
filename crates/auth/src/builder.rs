@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
+use display_error_chain::ErrorChainExt;
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Validation};
 use parking_lot::RwLock;
@@ -527,23 +528,36 @@ impl JwtBuilder<state::WithPublicKey> {
 
 // Implementation for the WithToken state
 impl JwtBuilder<state::WithToken> {
-    fn read_token_file(file: &str) -> String {
-        std::fs::read_to_string(file)
-            .expect("error reading token file")
-            .trim()
-            .to_owned()
+    fn read_token_file(file: &str) -> Result<String, AuthError> {
+        let content = std::fs::read_to_string(file).map_err(AuthError::TokenFileRead)?;
+        let token = content.trim().to_owned();
+        if token.is_empty() {
+            return Err(AuthError::TokenFileEmpty);
+        }
+        Ok(token)
+    }
+
+    /// Reload the token, keeping the current one if the file has no usable token.
+    fn reload_token_file(file: &str, current: &RwLock<String>) {
+        match Self::read_token_file(file) {
+            Ok(token) => *current.write() = token,
+            Err(e) => tracing::warn!(
+                %file,
+                error = %e.chain(),
+                "failed to reload static JWT token, keeping the previous one"
+            ),
+        }
     }
 
     /// Transition to the final state after setting required information.
     pub fn build(self) -> Result<StaticTokenProvider, AuthError> {
         // Setup file watcher
         let token_file = self.token_file.as_ref().unwrap();
-        let static_token = Arc::new(RwLock::new(Self::read_token_file(token_file)));
+        let static_token = Arc::new(RwLock::new(Self::read_token_file(token_file)?));
 
         let token_clone = static_token.clone();
         let mut w = FileWatcher::create_watcher(move |file: &str| {
-            let token = Self::read_token_file(file);
-            *token_clone.as_ref().write() = token;
+            Self::reload_token_file(file, &token_clone);
         });
         w.add_file(token_file)?;
 
@@ -823,5 +837,57 @@ mod tests {
         let _ = static_provider.initialize().await; // no-op
         let token = static_provider.get_token().unwrap(); // may not be a valid JWT; only presence matters here
         assert_eq!(token, "header.payload.sig");
+    }
+
+    #[test]
+    fn test_reload_keeps_previous_token_on_missing_or_empty_file() {
+        let path = temp_file_path("token_reload");
+        let name = path.to_string_lossy().to_string();
+        let token = RwLock::new("initial-token".to_string());
+        let reload = || JwtBuilder::<state::WithToken>::reload_token_file(&name, &token);
+
+        reload(); // missing file
+        assert_eq!(*token.read(), "initial-token");
+
+        for content in ["", " \r\n"] {
+            create_file(&path, content).unwrap();
+            reload();
+            assert_eq!(*token.read(), "initial-token");
+        }
+
+        create_file(&path, "rotated-token\n").unwrap();
+        reload();
+        assert_eq!(*token.read(), "rotated-token");
+        delete_file(&path);
+    }
+
+    #[tokio::test]
+    async fn test_token_watcher_survives_failed_reloads() {
+        initialize_crypto_provider();
+        let path = temp_file_path("token_watcher");
+        create_file(&path, "initial-token").unwrap();
+        let provider = JwtBuilder::new()
+            .token_file(path.to_string_lossy().to_string())
+            .build()
+            .unwrap();
+
+        // Invalid UTF-8 is a read error, which used to kill the watcher task.
+        for bad in [b"\xff\xfe".as_slice(), b" \n".as_slice()] {
+            fs::write(&path, bad).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(provider.get_token().unwrap(), "initial-token");
+        }
+
+        create_file(&path, "rotated-token").unwrap();
+        let reload = tokio::time::timeout(Duration::from_secs(5), async {
+            while provider.get_token().unwrap() != "rotated-token" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+
+        drop(provider);
+        delete_file(&path);
+        reload.expect("watcher stopped after a failed reload");
     }
 }

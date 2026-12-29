@@ -47,6 +47,10 @@ pub enum AuthError {
     JwtFetchJwksFailed(StatusCode),
     #[error("StaticTokenProvider does not support custom claims")]
     JwtStaticUnsupportedCustomClaims,
+    #[error("failed to read token file")]
+    TokenFileRead(#[source] std::io::Error),
+    #[error("token file is empty")]
+    TokenFileEmpty,
 
     // OIDC/Oauth2 errors
     #[error("token_endpoint not found in discovery document")]
