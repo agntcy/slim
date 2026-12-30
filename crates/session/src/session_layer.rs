@@ -931,8 +931,9 @@ where
                                         warn!(%session_id, error = %e.chain(), "failed to delete persisted session record");
                                     }
                                 }
-                                // Only now free the id (if it is in the pool): until then no
-                                // session can reserve it.
+                                // Drop the pending notification, and only then free the id
+                                // (if it is in the pool): until then no session can reserve
+                                // it, so the `to_notify` entry is not a newer session's.
                                 if owner.is_some() {
                                     to_notify.write().remove(&session_id);
                                     pool_clone.write().remove(&session_id);
@@ -1883,8 +1884,8 @@ mod tests {
 
     /// The `DeleteSession` of a controller that no longer owns the id is ignored, and so is
     /// one for an id being built: a leaving participant sends it twice, and the second can
-    /// arrive after the id was reused. The persisted record of the session that owns the id
-    /// stays; the owner's own `DeleteSession` removes it.
+    /// arrive after the id was reused. The persisted record and the pending notification of
+    /// the session that owns the id stay; the owner's own `DeleteSession` removes them.
     #[cfg(not(target_arch = "wasm32"))]
     #[tokio::test]
     async fn test_stale_delete_session_is_ignored() {
@@ -1972,14 +1973,21 @@ mod tests {
         let second_generation = second.session_arc().unwrap().generation();
         assert_ne!(first_generation, second_generation);
         kv.put(&session_key(100), b"record").unwrap();
+        // As for a joined session that still waits for its GroupWelcome.
+        layer.to_notify.write().insert(100, second);
 
         delete(100, first_generation).await;
         assert_eq!(layer.pool_size(), 1);
         assert!(kv.get(&session_key(100)).unwrap().is_some());
+        assert!(
+            layer.to_notify.read().contains_key(&100),
+            "a stale delete must keep the newer session's pending notification"
+        );
 
         delete(100, second_generation).await;
         assert!(layer.is_pool_empty());
         assert!(kv.get(&session_key(100)).unwrap().is_none());
+        assert!(layer.to_notify.read().is_empty());
     }
 
     /// An id being built is refused to every other build, so the loser of a race never
