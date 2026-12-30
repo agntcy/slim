@@ -92,9 +92,16 @@ where
 
     /// Call the inner service with the request, adding the JWT token to the headers
     fn call(&mut self, mut req: Request<ReqBody>) -> Self::Future {
-        if let Ok(token) = self.get_token() {
-            req.headers_mut().insert(http::header::AUTHORIZATION, token);
+        match self.get_token() {
+            Ok(token) => {
+                req.headers_mut().insert(http::header::AUTHORIZATION, token);
+            }
+            Err(e) => tracing::warn!(
+                error = %e.chain(),
+                "AddJwtToken: sending request without Authorization header"
+            ),
         }
+
         // Even if we fail to get a token, we still proceed with the request
         // as the downstream service may handle the lack of authorization
         self.inner.call(req)
@@ -581,6 +588,41 @@ mod tests {
         // Service should add JWT to the request and return a 200 OK
         let response = service.call(req).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn test_add_jwt_token_warns_when_header_cannot_be_built() {
+        // A newline inside the token makes it an invalid header value.
+        let provider = JwtBuilder::new()
+            .issuer("test-issuer")
+            .audience(&["test-audience"])
+            .subject("test-subject")
+            .private_key(&Key {
+                algorithm: Algorithm::HS256,
+                format: KeyFormat::Pem,
+                key: KeyData::Data("test-key".to_string()),
+            })
+            .build()
+            .unwrap()
+            .with_static_token(std::sync::Arc::new(parking_lot::RwLock::new(
+                "hidden-value\nrest".to_string(),
+            )));
+
+        let mut service = ServiceBuilder::new()
+            .layer(AddJwtLayer::new(provider))
+            .service(TestService);
+        let req = Request::builder()
+            .uri("https://example.com")
+            .body(vec![])
+            .unwrap();
+
+        // The request is still sent, without the header, so TestService returns 400.
+        let response = service.call(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(logs_contain("sending request without Authorization header"));
+        // The token value must never be logged.
+        assert!(!logs_contain("hidden-value"));
     }
 
     // An enhanced test service that checks for the Authorization header
