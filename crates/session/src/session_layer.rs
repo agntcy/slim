@@ -4,6 +4,7 @@
 // Standard library imports
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use display_error_chain::ErrorChainExt;
 // Third-party crates
@@ -42,6 +43,13 @@ use super::context::SessionContext;
 
 use super::{SESSION_RANGE, SlimChannelSender};
 use super::{SessionError, session_controller::handle_channel_discovery_message};
+
+/// Default time a session built from a JoinRequest waits for its GroupWelcome.
+///
+/// Long enough for a moderator on the default timers to retry both the
+/// JoinRequest and the GroupWelcome.
+pub const DEFAULT_WELCOME_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Direction enum for session creation
 /// Indicates whether the session can send, receive, both, or neither data messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +134,9 @@ where
     /// once a new session is created on reception of a join request, store it temporarily
     /// in this map waiting for the welcome message before notifying it to the application
     to_notify: Arc<SyncRwLock<HashMap<u32, SessionContext>>>,
+
+    /// How long a session may wait in `to_notify` before it is closed.
+    welcome_timeout: Duration,
 
     /// direction to use for the new sessions
     direction: Direction,
@@ -302,6 +313,7 @@ where
             tx_app,
             tx_session,
             to_notify: Arc::new(SyncRwLock::new(HashMap::new())),
+            welcome_timeout: DEFAULT_WELCOME_TIMEOUT,
             direction,
             subscription_manager,
             service_id,
@@ -316,6 +328,13 @@ where
         sl.listen_from_sessions(rx_session);
 
         sl
+    }
+
+    /// Set how long a session built from a JoinRequest waits for its GroupWelcome
+    /// before it is closed. Defaults to [`DEFAULT_WELCOME_TIMEOUT`].
+    pub fn with_welcome_timeout(mut self, timeout: Duration) -> Self {
+        self.welcome_timeout = timeout;
+        self
     }
 
     pub fn tx_slim(&self) -> SlimChannelSender {
@@ -1418,6 +1437,7 @@ where
         // GroupWelcome that follows its reply is routed on the receive loop meanwhile.
         let session_id = new_session.session_id();
         self.to_notify.write().insert(session_id, new_session);
+        self.expire_without_welcome(&session_controller);
 
         if let Err(e) = session_controller.on_message_from_slim(message).await {
             self.to_notify.write().remove(&session_id);
@@ -1426,6 +1446,52 @@ where
         }
 
         Ok(())
+    }
+
+    /// Close the session of `controller` if it is still waiting for its
+    /// GroupWelcome after `welcome_timeout`.
+    ///
+    /// Runs in its own task, since the caller holds a join build slot.
+    fn expire_without_welcome(&self, controller: &Arc<SessionController>) {
+        let timeout = self.welcome_timeout;
+        let (id, generation) = (controller.id(), controller.generation());
+        let closed = controller.cancellation_token.clone();
+        // Weak, so that a pending timer keeps neither the session nor the layer alive.
+        let controller = Arc::downgrade(controller);
+        let to_notify = Arc::downgrade(&self.to_notify);
+
+        tokio::spawn(
+            async move {
+                tokio::select! {
+                    _ = closed.cancelled() => return,
+                    _ = tokio::time::sleep(timeout) => {}
+                }
+                let (Some(controller), Some(to_notify)) =
+                    (controller.upgrade(), to_notify.upgrade())
+                else {
+                    return;
+                };
+
+                // A GroupWelcome takes the entry too, so only one of the two gets it.
+                // Take it before terminating: the session drains for a while, and a
+                // late GroupWelcome must not hand a closing session to the app. The
+                // generation tells a newer session that reused the id apart.
+                let expired = {
+                    let mut pending = to_notify.write();
+                    let ours = pending
+                        .get(&id)
+                        .and_then(SessionContext::session_arc)
+                        .is_some_and(|session| session.generation() == generation);
+                    if ours { pending.remove(&id) } else { None }
+                };
+
+                if expired.is_some() {
+                    warn!(session_id = %id, ?timeout, "no GroupWelcome received, closing the session");
+                    let _ = controller.terminate();
+                }
+            }
+            .in_current_span(),
+        );
     }
 
     /// Check if the session pool is empty (for testing purposes)
@@ -2785,5 +2851,106 @@ mod tests {
             session_layer.to_notify.read().is_empty(),
             "a deleted session must not stay pending a GroupWelcome"
         );
+    }
+
+    /// A layer with a short welcome timeout, and the session (id 42) it built for a
+    /// join request. No GroupWelcome is sent.
+    async fn join_with_short_welcome_timeout() -> (
+        SecretSessionLayer,
+        Arc<SessionController>,
+        SlimReceiver,
+        AppReceiver,
+    ) {
+        let (mut session_layer, rx_slim, rx_app) = setup_secret_session_layer();
+        Arc::get_mut(&mut session_layer).unwrap().welcome_timeout = Duration::from_millis(300);
+
+        let mut message = multicast_join_request(&session_layer);
+        sign_as(
+            &mut message,
+            &SharedSecret::new("remote", JOIN_TEST_SECRET).unwrap(),
+        );
+        session_layer
+            .handle_message_from_slim(message)
+            .await
+            .unwrap();
+        wait_for_join_task(&session_layer).await;
+
+        assert_eq!(session_layer.to_notify.read().len(), 1);
+        let controller = session_layer.pool.read().get(&42).cloned().unwrap();
+        (session_layer, controller, rx_slim, rx_app)
+    }
+
+    #[tokio::test]
+    async fn test_session_without_welcome_is_closed() {
+        let (session_layer, controller, _rx_slim, _rx_app) =
+            join_with_short_welcome_timeout().await;
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            controller.cancellation_token.cancelled(),
+        )
+        .await
+        .expect("a session without a GroupWelcome must be closed");
+        assert!(session_layer.to_notify.read().is_empty());
+
+        // The pool entry goes once the session has drained.
+        drop(controller);
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !session_layer.is_pool_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the session must leave the pool");
+        assert!(
+            session_layer.reserve_id(42).is_some(),
+            "the session id must be released"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_welcomed_session_outlives_the_welcome_timeout() {
+        let (session_layer, controller, _rx_slim, _rx_app) =
+            join_with_short_welcome_timeout().await;
+
+        // As a GroupWelcome does.
+        let _context = session_layer.to_notify.write().remove(&42).unwrap();
+
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(!controller.cancellation_token.is_cancelled());
+        assert_eq!(session_layer.pool_size(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_welcome_timeout_ignores_a_newer_session_with_the_same_id() {
+        let (session_layer, controller, _rx_slim, _rx_app) =
+            join_with_short_welcome_timeout().await;
+
+        // Another session takes the place of the first under its id.
+        let name = make_name(&["local", "app", "v1"]);
+        let newer = session_layer
+            .create_session_internal(
+                SessionConfig {
+                    session_type: ProtoSessionType::PointToPoint,
+                    max_retries: Some(3),
+                    interval: Some(Duration::from_secs(1)),
+                    mls_settings: None,
+                    initiator: true,
+                    metadata: Default::default(),
+                },
+                name.clone(),
+                name.clone(),
+                name,
+                Some(100),
+            )
+            .await
+            .unwrap();
+        let newer_controller = newer.session_arc().unwrap();
+        assert_ne!(newer_controller.generation(), controller.generation());
+        let _first = session_layer.to_notify.write().insert(42, newer).unwrap();
+
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(session_layer.to_notify.read().contains_key(&42));
+        assert!(!newer_controller.cancellation_token.is_cancelled());
     }
 }

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 // Third-party crates
 use display_error_chain::ErrorChainExt;
+use duration_string::DurationString;
 use tracing::{debug, info};
 
 use slim_auth::traits::TokenProvider;
@@ -123,6 +124,10 @@ pub struct ServiceConfiguration {
 
     #[cfg_attr(not(target_arch = "wasm32"), serde(default))]
     pub default_gateway: DefaultGatewayMode,
+
+    /// How long a session an app is invited to waits for its GroupWelcome before
+    /// it is closed. The session layer's default applies when not set.
+    pub welcome_timeout: Option<DurationString>,
 }
 
 impl Default for ServiceConfiguration {
@@ -141,6 +146,7 @@ impl Default for ServiceConfiguration {
             #[cfg(not(target_arch = "wasm32"))]
             peers: None,
             default_gateway: DefaultGatewayMode::Auto,
+            welcome_timeout: None,
         }
     }
 }
@@ -406,6 +412,21 @@ impl Service {
             false
         }
     }
+
+    /// The configured welcome timeout, or the session layer's default.
+    ///
+    /// A zero timeout is rejected here rather than in `validate`, which the
+    /// language bindings do not call.
+    #[cfg(feature = "session")]
+    fn welcome_timeout(&self) -> Result<std::time::Duration, ServiceError> {
+        match self.config.welcome_timeout.map(std::time::Duration::from) {
+            None => Ok(slim_session::DEFAULT_WELCOME_TIMEOUT),
+            Some(timeout) if timeout.is_zero() => Err(ServiceError::InvalidConfig(
+                "welcome_timeout must be greater than zero".to_string(),
+            )),
+            Some(timeout) => Ok(timeout),
+        }
+    }
 }
 
 // ── Cross-platform Service methods ────────────────────────────────────────────
@@ -597,6 +618,8 @@ impl Service {
     {
         debug!(%app_name, persistence = persistence.is_some(), "creating app");
 
+        let welcome_timeout = self.welcome_timeout()?;
+
         // Before anything derives from them: the app id comes from the provider's token,
         // and verification reads the keys the verifier fetches here.
         identity_provider.initialize().await?;
@@ -611,6 +634,7 @@ impl Service {
             direction,
             persistence,
             self.enforce_pqc(),
+            welcome_timeout,
         )
     }
 
@@ -1199,6 +1223,43 @@ mod tests {
         let config = ServiceConfiguration::new();
         assert_eq!(config.dataplane_servers(), &[]);
         assert_eq!(config.dataplane_clients(), &[]);
+    }
+
+    fn service_with_welcome_timeout(timeout: Option<Duration>) -> Service {
+        let mut config = ServiceConfiguration::new();
+        config.welcome_timeout = timeout.map(Into::into);
+        config
+            .build_server(ID::new_with_name(Kind::new(KIND).unwrap(), "welcome-timeout").unwrap())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_welcome_timeout_comes_from_the_configuration_or_the_default() {
+        assert_eq!(
+            service_with_welcome_timeout(None)
+                .welcome_timeout()
+                .unwrap(),
+            slim_session::DEFAULT_WELCOME_TIMEOUT
+        );
+        let timeout = Duration::from_secs(30);
+        assert_eq!(
+            service_with_welcome_timeout(Some(timeout))
+                .welcome_timeout()
+                .unwrap(),
+            timeout
+        );
+    }
+
+    #[tokio::test]
+    async fn test_create_app_rejects_a_zero_welcome_timeout() {
+        let result = service_with_welcome_timeout(Some(Duration::ZERO))
+            .create_app(
+                &ProtoName::from_strings(["org", "ns", "app"]),
+                SharedSecret::new("app", TEST_VALID_SECRET).unwrap(),
+                SharedSecret::new("app", TEST_VALID_SECRET).unwrap(),
+            )
+            .await;
+        assert!(matches!(result, Err(ServiceError::InvalidConfig(_))));
     }
 
     #[test]

@@ -88,7 +88,7 @@ pub use errors::SessionError;
 pub use session_config::SessionConfig;
 
 // Session Layer
-pub use session_layer::{Direction, SessionLayer};
+pub use session_layer::{DEFAULT_WELCOME_TIMEOUT, Direction, SessionLayer};
 
 // Common Session Types - internal use
 pub use common::{MessageDirection, SESSION_RANGE, SessionMessage, SlimChannelSender};
