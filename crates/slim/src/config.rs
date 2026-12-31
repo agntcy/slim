@@ -363,6 +363,19 @@ mod tests {
     }
 
     #[test]
+    fn test_service_welcome_timeout() {
+        let parse = serde_yaml::from_str::<ServiceConfiguration>;
+
+        let config = parse("welcome_timeout: 30s").unwrap();
+        assert_eq!(
+            config.welcome_timeout.map(std::time::Duration::from),
+            Some(std::time::Duration::from_secs(30))
+        );
+        assert!(parse("node_id: n").unwrap().welcome_timeout.is_none());
+        assert!(parse("welcome_timeout: soon").is_err());
+    }
+
+    #[test]
     #[traced_test]
     fn test_services_config_missing_services() {
         let path = format!("{}/config-no-services.yaml", testdata_path());

@@ -53,6 +53,9 @@ services:
   slim/0:
     default_gateway: auto
 
+    # How long an invited session waits for its GroupWelcome before it is closed
+    welcome_timeout: 60s
+
     # dataplane API configuration
     dataplane:
       # GRPC Server configuration

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 // Standard library imports
 use std::sync::Arc;
+use std::time::Duration;
 
 // Third-party crates
 use display_error_chain::ErrorChainExt;
@@ -90,6 +91,7 @@ pub fn bootstrap_app_with_direction<P, V>(
     direction: Direction,
     persistence: Option<slim_persistence::PersistenceConfig>,
     enforce_pqc: bool,
+    welcome_timeout: Duration,
 ) -> Result<
     (
         App<P, V>,
@@ -114,6 +116,7 @@ where
         service_id.into(),
         persistence,
         enforce_pqc,
+        welcome_timeout,
         message_processor.clone(),
     );
     app.process_messages(rx_slim);
@@ -175,6 +178,7 @@ where
             service_id,
             None,
             enforce_pqc,
+            slim_session::DEFAULT_WELCOME_TIMEOUT,
             message_processor,
         )
     }
@@ -196,6 +200,7 @@ where
         service_id: String,
         persistence: Option<slim_persistence::PersistenceConfig>,
         enforce_pqc: bool,
+        welcome_timeout: Duration,
         message_processor: MessageProcessor,
     ) -> Self {
         // Open the persistent store (if configured) and restore the app identity
@@ -229,19 +234,22 @@ where
 
         // Create the session layer from the already-opened store handles.
         let service_id_clone = service_id.clone();
-        let session_layer = Arc::new(SessionLayer::new_with_storage(
-            app_name_with_id.clone(),
-            identity_provider,
-            identity_verifier,
-            conn_id,
-            tx_slim,
-            tx_app,
-            direction,
-            service_id,
-            group_storage,
-            kv_store,
-            enforce_pqc,
-        ));
+        let session_layer = Arc::new(
+            SessionLayer::new_with_storage(
+                app_name_with_id.clone(),
+                identity_provider,
+                identity_verifier,
+                conn_id,
+                tx_slim,
+                tx_app,
+                direction,
+                service_id,
+                group_storage,
+                kv_store,
+                enforce_pqc,
+            )
+            .with_welcome_timeout(welcome_timeout),
+        );
 
         // Create a new cancellation token for the app receiver loop
         let cancel_token = tokio_util::sync::CancellationToken::new();

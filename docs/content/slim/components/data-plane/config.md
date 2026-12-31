@@ -167,6 +167,12 @@ services:
     # set_default_gateway calls remain available.
     default_gateway: auto
 
+    # How long an app that was invited to a session waits for the GroupWelcome
+    # that completes the join. The session is closed if it does not arrive.
+    # Must be greater than zero.
+    # Default: "60s"
+    welcome_timeout: "60s"
+
     # Controller connectivity configuration (optional)
     controller:
       # gRPC server this node exposes for the Controller to push route updates

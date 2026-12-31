@@ -22,6 +22,7 @@ agntcy-slim-persistence = { workspace = true, optional = true }
 agntcy-slim-session = { workspace = true, optional = true }
 agntcy-slim-version = { workspace = true }
 display-error-chain = { workspace = true }
+duration-string = { workspace = true }
 thiserror = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
