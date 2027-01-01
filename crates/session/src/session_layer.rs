@@ -932,10 +932,19 @@ where
                                     }
                                 }
                                 // Only now free the id (if it is in the pool): until then no
-                                // session can reserve it.
+                                // session can reserve it. The pool lock is held while both
+                                // entries are removed so a join request cannot register a
+                                // pending notification between the two removals; the
+                                // generation check keeps a stale delete away from a newer
+                                // session that reused the id.
                                 if owner.is_some() {
-                                    to_notify.write().remove(&session_id);
-                                    pool_clone.write().remove(&session_id);
+                                    let mut pool = pool_clone.write();
+                                    if pool.get(&session_id).is_some_and(|controller| {
+                                        controller.generation() == generation
+                                    }) {
+                                        to_notify.write().remove(&session_id);
+                                        pool.remove(&session_id);
+                                    }
                                 }
                             }
                             Some(Ok(m)) => {
@@ -1328,6 +1337,34 @@ where
         violated
     }
 
+    /// Registers a freshly built session for the `NewSession` notification, but
+    /// only while it still owns its id in the pool. A `DeleteSession` can run after
+    /// `build_session` returns (an outside terminate, e.g. `clear_all_sessions`)
+    /// and remove the controller before this point; inserting unconditionally would
+    /// leak the entry, or overwrite a newer session's entry if the id was reused.
+    ///
+    /// The pool read lock is held across the insert so a concurrent delete either
+    /// runs before it (and the generation check fails here) or waits for it and
+    /// removes the entry it finds; lock order is pool then `to_notify` in both paths.
+    fn register_pending_notification(
+        &self,
+        session_id: u32,
+        generation: u64,
+        new_session: SessionContext,
+    ) -> Result<(), SessionError> {
+        let pool = self.pool.read();
+        if !pool
+            .get(&session_id)
+            .is_some_and(|controller| controller.generation() == generation)
+        {
+            return Err(SessionError::SessionClosed);
+        }
+
+        self.to_notify.write().insert(session_id, new_session);
+
+        Ok(())
+    }
+
     async fn process_join_request(
         &self,
         message: Message,
@@ -1417,7 +1454,11 @@ where
         // Register for the notification before the controller sees the request: the
         // GroupWelcome that follows its reply is routed on the receive loop meanwhile.
         let session_id = new_session.session_id();
-        self.to_notify.write().insert(session_id, new_session);
+        let generation = session_controller.generation();
+        if let Err(e) = self.register_pending_notification(session_id, generation, new_session) {
+            let _ = session_controller.terminate();
+            return Err(e);
+        }
 
         if let Err(e) = session_controller.on_message_from_slim(message).await {
             self.to_notify.write().remove(&session_id);
@@ -2784,6 +2825,134 @@ mod tests {
         assert!(
             session_layer.to_notify.read().is_empty(),
             "a deleted session must not stay pending a GroupWelcome"
+        );
+    }
+
+    fn point_to_point_config() -> SessionConfig {
+        SessionConfig {
+            session_type: ProtoSessionType::PointToPoint,
+            max_retries: Some(3),
+            interval: Some(std::time::Duration::from_secs(1)),
+            mls_settings: None,
+            initiator: true,
+            metadata: Default::default(),
+        }
+    }
+
+    /// A session deleted between `build_session` and the notification registration
+    /// must not be registered as pending afterwards.
+    #[tokio::test]
+    async fn test_deleted_session_is_not_registered_for_notification() {
+        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+        let name = make_name(&["local", "app", "v1"]);
+        let context = session_layer
+            .create_session_internal(
+                point_to_point_config(),
+                name.clone(),
+                name.clone(),
+                name,
+                Some(100),
+            )
+            .await
+            .unwrap();
+        let controller = context.session_arc().unwrap();
+        let generation = controller.generation();
+
+        session_layer
+            .tx_session
+            .send(Ok(SessionMessage::DeleteSession {
+                session_id: 100,
+                generation,
+            }))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !session_layer.is_pool_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the session must leave the pool");
+
+        let Err(e) = session_layer.register_pending_notification(100, generation, context) else {
+            panic!("a deleted session must not be registered for notification");
+        };
+        assert!(matches!(e, SessionError::SessionClosed));
+        assert!(
+            session_layer.to_notify.read().is_empty(),
+            "a deleted session must not leave a pending notification"
+        );
+    }
+
+    /// A stale task must not overwrite the pending notification of a newer session
+    /// that reused the id.
+    #[tokio::test]
+    async fn test_stale_registration_keeps_newer_pending_notification() {
+        let (session_layer, _rx_slim, _rx_app) = setup_session_layer();
+        let name = make_name(&["local", "app", "v1"]);
+        let first = session_layer
+            .create_session_internal(
+                point_to_point_config(),
+                name.clone(),
+                name.clone(),
+                name.clone(),
+                Some(100),
+            )
+            .await
+            .unwrap();
+        let first_controller = first.session_arc().unwrap();
+        let first_generation = first_controller.generation();
+
+        session_layer
+            .tx_session
+            .send(Ok(SessionMessage::DeleteSession {
+                session_id: 100,
+                generation: first_generation,
+            }))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !session_layer.is_pool_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the first session must leave the pool");
+
+        let second = session_layer
+            .create_session_internal(
+                point_to_point_config(),
+                name.clone(),
+                name.clone(),
+                name,
+                Some(100),
+            )
+            .await
+            .unwrap();
+        let second_controller = second.session_arc().unwrap();
+        let second_generation = second_controller.generation();
+        assert_ne!(first_generation, second_generation);
+        session_layer
+            .register_pending_notification(100, second_generation, second)
+            .unwrap();
+
+        let Err(e) = session_layer.register_pending_notification(100, first_generation, first)
+        else {
+            panic!("a stale task must not register a pending notification");
+        };
+        assert!(matches!(e, SessionError::SessionClosed));
+
+        let pending = session_layer.to_notify.read();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending
+                .get(&100)
+                .unwrap()
+                .session_arc()
+                .unwrap()
+                .generation(),
+            second_generation,
+            "the newer session's pending notification must be kept"
         );
     }
 }
