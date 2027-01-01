@@ -17,7 +17,7 @@ use petgraph::graph::UnGraph;
 
 use crate::config::{ReconcilerConfig, TopologyConfig};
 use crate::db::{LinkStatus, SharedDb};
-use crate::node_transport::DefaultNodeCommandHandler;
+use crate::node_transport::{DefaultNodeCommandHandler, NodeStatus};
 use crate::workqueue::WorkQueue;
 
 pub use crate::types::ALL_NODES_ID;
@@ -147,20 +147,7 @@ impl RouteService {
                         _ = shutdown_rx.changed() => break,
                         _ = interval.tick() => {}
                     }
-                    let Ok(nodes) = svc_clone.0.db.list_nodes().await else {
-                        continue;
-                    };
-                    for node in nodes {
-                        if svc_clone
-                            .0
-                            .cmd_handler
-                            .get_connection_status(&node.id)
-                            .await
-                            == crate::node_transport::NodeStatus::Connected
-                        {
-                            svc_clone.0.queue.add(node.id);
-                        }
-                    }
+                    svc_clone.sweep_once().await;
                 }
                 tracing::debug!("route service: periodic sweep task stopped");
             });
@@ -340,6 +327,84 @@ impl RouteService {
         for nid in &reconcile_nodes {
             self.0.queue.add(nid.clone());
         }
+    }
+
+    /// One periodic sweep: reconcile every connected node, and make sure the
+    /// inter-domain links the topology expects exist.
+    ///
+    /// Link creation normally happens on node_registered, reassign_gateway_links
+    /// and reconcile_topology_change. A link record lost outside those events is
+    /// therefore never recreated until a node registers again. Running the same
+    /// per-domain `ensure_links_for_node` pass here repairs it within one sweep.
+    ///
+    /// Only connected nodes take part, both as the node whose links are ensured
+    /// and as candidate peers: a disconnected node cannot receive the resulting
+    /// configuration, and a link to it is not created on its behalf.
+    ///
+    /// Returns the node IDs queued for reconciliation.
+    async fn sweep_once(&self) -> Vec<String> {
+        let Ok(nodes) = self.0.db.list_nodes().await else {
+            return Vec::new();
+        };
+
+        let mut connected_nodes = Vec::new();
+        for node in nodes {
+            if self.0.cmd_handler.get_connection_status(&node.id).await == NodeStatus::Connected {
+                connected_nodes.push(node);
+            }
+        }
+
+        let mut queued: HashSet<String> = connected_nodes.iter().map(|n| n.id.clone()).collect();
+
+        if !connected_nodes.is_empty() {
+            let allowed_pairs = self.allowed_link_pairs().await;
+            let mut current_links = self.0.db.list_all_links().await.unwrap_or_else(|e| {
+                tracing::error!("periodic sweep: list_all_links: {e}");
+                vec![]
+            });
+
+            // One node per domain, as in reconcile_topology_change, so a domain
+            // with several connected nodes still gets at most one gateway link
+            // per destination domain.
+            let mut seen_domains = HashSet::new();
+            for node in &connected_nodes {
+                let domain = node.domain_name.as_deref().unwrap_or("").to_string();
+                if !seen_domains.insert(domain) {
+                    continue;
+                }
+
+                let node_links: Vec<_> = current_links
+                    .iter()
+                    .filter(|l| l.source_node_id == node.id || l.dest_node_id == node.id)
+                    .cloned()
+                    .collect();
+
+                let (affected, new_links) = self
+                    .ensure_links_for_node(
+                        &node.id,
+                        &node_links,
+                        &connected_nodes,
+                        &current_links,
+                        &[],
+                        &allowed_pairs,
+                    )
+                    .await;
+                queued.extend(affected);
+
+                if !new_links.is_empty() {
+                    current_links.extend(new_links);
+                }
+            }
+        }
+
+        let mut queued: Vec<String> = queued.into_iter().collect();
+        queued.sort();
+
+        for nid in &queued {
+            self.0.queue.add(nid.clone());
+        }
+
+        queued
     }
 
     /// Add a segment (idempotent — succeeds silently if it already exists).
@@ -737,5 +802,116 @@ mod topology_mutation_tests {
             .unwrap_err();
         assert_eq!(err.code(), tonic::Code::FailedPrecondition);
         assert!(err.message().contains("cannot be removed"));
+    }
+}
+
+#[cfg(test)]
+mod periodic_sweep_tests {
+    use super::RouteService;
+    use super::test_utils::{
+        make_conn_details, make_node, make_route_service_with_topology, star_topology,
+    };
+    use crate::db::LinkStatus;
+    use crate::db::inmemory::InMemoryDb;
+    use crate::node_transport::NodeStatus;
+
+    async fn save_star_nodes(db: &crate::db::SharedDb) {
+        let hub = make_node(
+            "platform/node-a",
+            Some("platform"),
+            vec![make_conn_details("a:8080", Some("a-ext:9090"))],
+        );
+        let spoke = make_node(
+            "customer/node-b",
+            Some("customer-a"),
+            vec![make_conn_details("b:8080", Some("b-ext:9090"))],
+        );
+        db.save_node(hub).await.unwrap();
+        db.save_node(spoke).await.unwrap();
+    }
+
+    async fn connected_service(nodes: &[&str]) -> (RouteService, crate::db::SharedDb) {
+        let db = InMemoryDb::shared();
+        save_star_nodes(&db).await;
+
+        let svc = make_route_service_with_topology(db.clone(), star_topology());
+        let all_nodes = db.list_nodes().await.unwrap();
+        svc.rebuild_link_graph(&all_nodes).await;
+
+        for id in nodes {
+            svc.0
+                .cmd_handler
+                .update_connection_status(id, NodeStatus::Connected)
+                .await;
+        }
+
+        (svc, db)
+    }
+
+    async fn active_links(db: &crate::db::SharedDb) -> Vec<crate::db::Link> {
+        db.list_all_links()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.status != LinkStatus::Deleted)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn sweep_creates_a_missing_link_and_queues_its_source() {
+        let (svc, db) = connected_service(&["platform/node-a", "customer/node-b"]).await;
+
+        assert!(active_links(&db).await.is_empty());
+
+        let queued = svc.sweep_once().await;
+        assert_eq!(
+            svc.0.queue.len(),
+            queued.len(),
+            "sweep must queue every node it reports"
+        );
+        let links = active_links(&db).await;
+
+        assert_eq!(links.len(), 1, "one sweep should recreate the missing link");
+        assert!(
+            links[0].status != LinkStatus::Deleted,
+            "recreated link must be active"
+        );
+        assert!(
+            queued.contains(&links[0].source_node_id),
+            "source node of the created link must be queued, got {queued:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sweep_creates_nothing_when_expected_links_exist() {
+        let (svc, db) = connected_service(&["platform/node-a", "customer/node-b"]).await;
+
+        svc.sweep_once().await;
+        let first = active_links(&db).await;
+        assert_eq!(first.len(), 1);
+
+        svc.sweep_once().await;
+        let second = active_links(&db).await;
+
+        assert_eq!(second.len(), 1, "a satisfied topology must not add links");
+        assert_eq!(second[0].link_id, first[0].link_id);
+    }
+
+    #[tokio::test]
+    async fn sweep_skips_disconnected_nodes() {
+        let (svc, db) = connected_service(&["platform/node-a"]).await;
+
+        let queued = svc.sweep_once().await;
+        assert_eq!(
+            svc.0.queue.len(),
+            1,
+            "the connected node must be queued and the disconnected one must not"
+        );
+
+        assert!(
+            active_links(&db).await.is_empty(),
+            "a disconnected peer must not get a link created"
+        );
+        assert_eq!(queued, vec!["platform/node-a".to_string()]);
     }
 }
